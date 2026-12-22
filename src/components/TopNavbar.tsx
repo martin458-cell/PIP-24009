@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { School, Search, Clock, Menu, X, ShieldCheck, LogOut, User } from "lucide-react";
+import { School, Search, Clock, Menu, X, ShieldCheck, LogOut, User, PanelLeftClose, PanelLeftOpen, Maximize2, Minimize2 } from "lucide-react";
 import { SCHOOL_LOGO_PATH } from "../assets/schoolLogo";
 import { AuthUser } from "../types";
 
@@ -9,6 +9,8 @@ interface TopNavbarProps {
   onOpenGlobalSearch: () => void;
   onToggleSidebar: () => void;
   isSidebarOpen: boolean;
+  isDesktopSidebarCollapsed?: boolean;
+  onToggleDesktopSidebar?: () => void;
   activeModuleName: string;
   currentUser: AuthUser | null;
   onLogout: () => void;
@@ -21,6 +23,8 @@ export default function TopNavbar({
   onOpenGlobalSearch,
   onToggleSidebar,
   isSidebarOpen,
+  isDesktopSidebarCollapsed = false,
+  onToggleDesktopSidebar,
   activeModuleName,
   currentUser,
   onLogout,
@@ -28,6 +32,27 @@ export default function TopNavbar({
 }: TopNavbarProps) {
   const [timeString, setTimeString] = useState<string>("");
   const [dateString, setDateString] = useState<string>("");
+  const [isBrowserFullscreen, setIsBrowserFullscreen] = useState<boolean>(false);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsBrowserFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
+
+  const handleToggleBrowserFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // Browser or iframe policy may block native fullscreen
+    }
+  };
 
   useEffect(() => {
     const updateDateTime = () => {
@@ -63,10 +88,10 @@ export default function TopNavbar({
         <div className="w-[18%] bg-[#D92323] h-full"></div>
       </div>
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+      <div className="w-full px-3 sm:px-5 lg:px-6">
         <div className="flex items-center justify-between h-16 gap-3">
           
-          {/* Left: Mobile Toggle & Institution Branding */}
+          {/* Left: Mobile & Desktop Sidebar Toggle + Institution Branding */}
           <div className="flex items-center gap-3">
             <button
               type="button"
@@ -76,6 +101,22 @@ export default function TopNavbar({
             >
               {isSidebarOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </button>
+
+            {onToggleDesktopSidebar && (
+              <button
+                type="button"
+                onClick={onToggleDesktopSidebar}
+                className="hidden lg:inline-flex p-2 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 border border-slate-200 transition-all cursor-pointer"
+                title={isDesktopSidebarCollapsed ? "Mostrar menú lateral" : "Ocultar menú lateral para ampliar vista"}
+                aria-label={isDesktopSidebarCollapsed ? "Mostrar menú lateral" : "Ocultar menú lateral"}
+              >
+                {isDesktopSidebarCollapsed ? (
+                  <PanelLeftOpen className="w-4 h-4" />
+                ) : (
+                  <PanelLeftClose className="w-4 h-4" />
+                )}
+              </button>
+            )}
 
             <div className="flex items-center gap-2.5">
               <div className="w-10 h-11 rounded-xl bg-white p-0.5 flex items-center justify-center shadow-sm border border-slate-200 shrink-0">
@@ -135,6 +176,21 @@ export default function TopNavbar({
                 {dateString}
               </span>
             </div>
+
+            {/* Browser Fullscreen Toggle */}
+            <button
+              type="button"
+              onClick={handleToggleBrowserFullscreen}
+              className="hidden sm:inline-flex p-2 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 border border-slate-200 transition-all cursor-pointer"
+              title={isBrowserFullscreen ? "Salir de pantalla completa" : "Pantalla completa"}
+              aria-label={isBrowserFullscreen ? "Salir de pantalla completa" : "Pantalla completa"}
+            >
+              {isBrowserFullscreen ? (
+                <Minimize2 className="w-4 h-4 text-slate-700" />
+              ) : (
+                <Maximize2 className="w-4 h-4 text-slate-700" />
+              )}
+            </button>
 
             {/* Security Config Button (Admin / Directivo only) */}
             {currentUser?.role !== "docente" && (

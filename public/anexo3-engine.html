@@ -551,7 +551,7 @@
         <svg class="animate-spin h-4 w-4 text-indigo-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path></svg>
         <span id="pdf-loading-text">Extrayendo datos...</span>
       </div>
-      <p class="text-[11px] text-slate-500">La lectura automática se basa en el formato del informe SIAGIE. Los campos llenados se resaltan para que los revises. Los datos ya escritos a mano (familia, fortalezas, asistencia, etc.) no se borran.</p>
+      <p class="text-[11px] text-slate-500">La lectura automática extrae tal cual las calificaciones, conclusiones descriptivas, competencias transversales, asistencia y comentario general del informe SIAGIE (Inicial, Primaria y Secundaria). Los campos llenados se resaltan para que los revises y los datos ya escritos a mano no se borran.</p>
     </div>
     <div class="p-4 border-t border-slate-100 bg-slate-50 flex justify-end gap-3">
       <button onclick="closeModal('pdf-modal')" class="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-xl transition">Cerrar</button>
@@ -1124,7 +1124,10 @@ Object.assign(COMPETENCIAS, {
   ciencia_ini: [
     { c: 'Indaga mediante métodos científicos para construir sus conocimientos', II: 'hacer preguntas sobre lo que observa, explorar objetos y seres de su entorno, y comentar lo que descubre' }
   ],
-  otras_ini: [],
+  otras_ini: [
+    { c: 'Competencia transversal: se desenvuelve en entornos virtuales generados por las TIC', II: 'explorar con orientación recursos digitales sencillos para jugar, crear y aprender' },
+    { c: 'Competencia transversal: gestiona su aprendizaje de manera autónoma', II: 'reconocer lo que va a hacer en una actividad, intentarlo con autonomía y comentar cómo lo hizo' }
+  ],
   dpcc: [
     { c: 'Construye su identidad', VI: 'reconocer sus características, emociones y valores, y reflexionar sobre sus decisiones', VII: 'explicar su identidad personal y cultural, gestionar sus emociones y asumir posturas éticas en su proyecto de vida' },
     { c: 'Convive y participa democráticamente en la búsqueda del bien común', VI: 'cumplir acuerdos, manejar conflictos mediante el diálogo y deliberar con respeto sobre asuntos públicos', VII: 'participar en acciones por el bien común, defender los derechos humanos y deliberar con argumentos sobre asuntos públicos' }
@@ -1451,12 +1454,35 @@ function autoSel(s, areaId, ciclo) {
 function normKey(t) { return String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); }
 // Ubica una competencia del SIAGIE dentro de COMPETENCIAS[área]
 function matchComp(areaId, title) {
-  const nt = normKey(title);
-  if (nt.length < 10) return -1;
-  return (COMPETENCIAS[areaId] || []).findIndex(c => {
-    const k = normKey(c.c.replace(/^[^:]*:\s*/, ''));
-    return nt.startsWith(k.slice(0, 28)) || k.startsWith(nt.slice(0, 28));
+  const normC = t => normKey(t).replace(/\btextos\b/g, 'texto').replace(/\blenguajes del arte\b/g, 'lenguajes artisticos');
+  const nt = normC(title);
+  if (nt.length < 8) return -1;
+  const list = COMPETENCIAS[areaId] || [];
+  // 1) Coincidencia exacta normalizada
+  const exact = list.findIndex(c => normC(c.c.replace(/^[^:]*:\s*/, '')) === nt);
+  if (exact >= 0) return exact;
+  // 2) Mejor puntaje combinado (prefijo común más largo + superposición de palabras)
+  const wNt = new Set(nt.split(' ').filter(w => w.length > 2));
+  let best = -1, bestScore = 0;
+  list.forEach((c, i) => {
+    const k = normC(c.c.replace(/^[^:]*:\s*/, ''));
+    const wK = new Set(k.split(' ').filter(w => w.length > 2));
+    if (!wK.size) return;
+    let commonPref = 0;
+    const maxP = Math.min(nt.length, k.length);
+    while (commonPref < maxP && nt[commonPref] === k[commonPref]) commonPref++;
+    let hit = 0;
+    wK.forEach(w => { if (wNt.has(w)) hit++; });
+    const jac = hit / (wNt.size + wK.size - hit || 1);
+    const cov = hit / Math.min(wNt.size || 1, wK.size);
+    const prefRatio = commonPref / Math.max(nt.length, k.length);
+    const score = jac * 2.0 + cov * 1.2 + prefRatio * 1.5;
+    if ((jac >= 0.45 || cov >= 0.75 || commonPref >= 24) && score > bestScore) {
+      bestScore = score;
+      best = i;
+    }
   });
+  return best;
 }
 // Recupera los niveles por competencia de las descripciones importadas en versiones anteriores
 function compsFromOldDesc(areaId, desc) {
@@ -1859,10 +1885,19 @@ function saveInst() {
   try { localStorage.setItem(INST_KEY, JSON.stringify(INST)); return true; }
   catch (e) { showToast('No se pudo guardar el logo (imagen demasiado grande). Usa una imagen más pequeña.', 'error'); return false; }
 }
-// Áreas de la ficha según el nivel del estudiante (y EIB)
+// Áreas de la ficha según el nivel del estudiante (y EIB o datos importados)
 function visibleAreas(s) {
-  const niv = nivelDe(s || currentStudent());
-  return AREAS.filter(a => a.niv.includes(niv) && !a.fusion);
+  const st = s || currentStudent();
+  const niv = nivelDe(st);
+  return AREAS.filter(a => {
+    if (!a.niv.includes(niv) || a.fusion) return false;
+    if (a.eib) {
+      const d = st && st.areas && st.areas[a.id];
+      const hasData = !!(d && (d.nota || String(d.desc || '').trim() || (Array.isArray(d.comps) && d.comps.some(Boolean))));
+      return INST.eib || hasData;
+    }
+    return true;
+  });
 }
 function areaLabel(a, s) {
   if (a.labelSec && nivelDe(s || currentStudent()) === 'secundaria') return a.labelSec;
@@ -2432,8 +2467,8 @@ const AREAS = [
   { id: 'matematica', label: 'Matemática', niv: ['primaria', 'secundaria'] },
   { id: 'comunicacion_ini', label: 'Comunicación', niv: ['inicial'] },
   { id: 'comunicacion', label: 'Comunicación', niv: ['primaria', 'secundaria'] },
-  { id: 'castellano_ini', label: 'Castellano como segunda lengua', eib: true, fusion: true, niv: ['inicial'] },
-  { id: 'castellano', label: 'Castellano como segunda lengua', eib: true, fusion: true, niv: ['primaria', 'secundaria'] },
+  { id: 'castellano_ini', label: 'Castellano como segunda lengua', eib: true, niv: ['inicial'] },
+  { id: 'castellano', label: 'Castellano como segunda lengua', eib: true, niv: ['primaria', 'secundaria'] },
   { id: 'personal_social_ini', label: 'Personal Social', niv: ['inicial'] },
   { id: 'personal_social', label: 'Personal Social', niv: ['primaria'] },
   { id: 'dpcc', label: 'Desarrollo Personal, Ciudadanía y Cívica', niv: ['secundaria'] },
@@ -2441,7 +2476,7 @@ const AREAS = [
   { id: 'ciencia_ini', label: 'Ciencia y Tecnología', niv: ['inicial'] },
   { id: 'ciencia_tecnologia', label: 'Ciencia y Tecnología', niv: ['primaria', 'secundaria'] },
   { id: 'psicomotriz', label: 'Psicomotriz', niv: ['inicial'] },
-  { id: 'ingles', label: 'Inglés', niv: ['primaria', 'secundaria'] },
+  { id: 'ingles', label: 'Inglés', niv: ['secundaria'] },
   { id: 'arte', label: 'Arte', labelSec: 'Arte y Cultura', niv: ['primaria', 'secundaria'] },
   { id: 'educacion_fisica', label: 'Educación Física', niv: ['primaria', 'secundaria'] },
   { id: 'ept', label: 'Educación para el Trabajo', niv: ['secundaria'] },
@@ -2451,9 +2486,9 @@ const AREAS = [
   { id: 'otras_sec', label: 'Otras', niv: ['secundaria'] }
 ];
 // Áreas que pueden quedar vacías sin aviso
-const AREAS_OPCIONALES = ['ingles', 'otras', 'otras_ini', 'otras_sec'];
-// La descripción de logros se redacta siempre con el Asistente: al importar del SIAGIE
-// NUNCA se copia para ninguna área (ver mergeExtracted); solo se toman el área y su nota.
+const AREAS_OPCIONALES = ['ingles', 'castellano', 'castellano_ini', 'otras', 'otras_ini', 'otras_sec'];
+// Al importar del SIAGIE se conservan tal cual las calificaciones y conclusiones descriptivas originales;
+// el docente puede luego editar o complementar con el Asistente si lo desea.
 const NOTAS = ['AD', 'A', 'B', 'C'];
 const FREQ = ['Siempre', 'Ocasionalmente', 'Casi Nunca'];
 
@@ -2538,25 +2573,9 @@ function getEmptyStudentData() {
   };
 }
 // Completa campos faltantes (registros antiguos o respaldos incompletos)
-// Castellano como segunda lengua se describe dentro de «Otras», como en el formato oficial
+// Castellano como segunda lengua se conserva en su propia fila para reflejar fielmente la boleta SIAGIE
 function otrasDe(s, id) { return id === 'castellano_ini' ? 'otras_ini' : nivelDe(s) === 'secundaria' ? 'otras_sec' : 'otras'; }
-function fusionarCastellano(s) {
-  ['castellano', 'castellano_ini'].forEach(id => {
-    const src = s.areas[id];
-    if (!src || !(src.nota || String(src.desc || '').trim())) return;
-    const dst = s.areas[otrasDe(s, id)];
-    let t = String(src.desc || '').trim();
-    const nota = src.nota && dst.nota && src.nota !== dst.nota ? ` (${src.nota})` : '';
-    if (!dst.nota) dst.nota = src.nota;
-    const pn = primerNombre(s);
-    if (t && !/^en castellano/i.test(t)) t = `En Castellano como segunda lengua${nota}, ${pn && t.startsWith(pn) ? t : t.charAt(0).toLowerCase() + t.slice(1)}`;
-    else if (!t) t = `Castellano como segunda lengua: ${src.nota}.`;
-    if (!String(dst.desc || '').includes(t)) dst.desc = [String(dst.desc || '').trim(), t].filter(Boolean).join(' ');
-    s.areas[id] = { nota: '', desc: '', comps: (src.comps || []).map(() => ''), sel: null };
-    s.importados = (s.importados || []).map(k => k.endsWith('_' + id) ? k.replace(new RegExp(id + '$'), otrasDe(s, id)) : k);
-  });
-  return s;
-}
+function fusionarCastellano(s) { return s; }
 function normalizeStudent(raw) {
   const base = getEmptyStudentData();
   const s = Object.assign(base, raw && typeof raw === 'object' ? raw : {});
@@ -2653,7 +2672,11 @@ let areasTableKey = '';
 function buildAreasTable(force, st) {
   const s = st || currentStudent();
   const niv = nivelDe(s);
-  const key = `${niv}|${INST.eib}|${INST.lengua}`;
+  const hasCast = !!(s && s.areas && ['castellano', 'castellano_ini'].some(id => {
+    const d = s.areas[id];
+    return d && (d.nota || String(d.desc || '').trim() || (Array.isArray(d.comps) && d.comps.some(Boolean)));
+  }));
+  const key = `${niv}|${INST.eib}|${INST.lengua}|${hasCast}`;
   if (!force && key === areasTableKey) return false;
   areasTableKey = key;
   document.getElementById('lectora-label').textContent = LECTORA[niv].label;
@@ -3260,27 +3283,98 @@ function setBatchStatus(i, text, color) {
   if (el) { el.textContent = text; el.className = `shrink-0 text-[11px] font-semibold ${color}`; }
 }
 
-// Lee el texto de un PDF conservando el orden de lectura (líneas reconstruidas por posición)
-async function extractPdfText(file) {
-  const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer(), isEvalSupported: false }).promise;
-  let out = '';
+// Extrae texto + coordenadas exactas + líneas de tabla de un PDF SIAGIE
+async function extractPdfStructured(file) {
+  const buf = file instanceof Uint8Array ? file : new Uint8Array(await file.arrayBuffer());
+  const pdf = await pdfjsLib.getDocument({ data: buf, isEvalSupported: false }).promise;
+  const OPS = pdfjsLib.OPS || {};
+  let rawText = '';
+  const pages = [];
   for (let p = 1; p <= pdf.numPages; p++) {
     const page = await pdf.getPage(p);
+    const vp = page.getViewport({ scale: 1 });
     const content = await page.getTextContent();
+    const items = [];
     let lastY = null;
     for (const it of content.items) {
       if (!('str' in it)) continue;
-      const y = it.transform ? Math.round(it.transform[5]) : null;
-      if (lastY !== null && y !== null && Math.abs(y - lastY) > 2) out += '\n';
-      else if (out && !out.endsWith(' ') && !out.endsWith('\n')) out += ' ';
-      out += it.str;
-      if (it.hasEOL) out += '\n';
-      lastY = y;
+      const x = it.transform ? it.transform[4] : 0;
+      const y = it.transform ? it.transform[5] : 0;
+      const w = it.width || 0;
+      const h = it.height || (it.transform ? Math.abs(it.transform[3]) : 8) || 8;
+      const ry = Math.round(y);
+      if (lastY !== null && Math.abs(ry - lastY) > 2) rawText += '\n';
+      else if (rawText && !rawText.endsWith(' ') && !rawText.endsWith('\n')) rawText += ' ';
+      rawText += it.str;
+      if (it.hasEOL) rawText += '\n';
+      lastY = ry;
+      if (it.str.trim() !== '') items.push({ str: it.str, x, y, w, h, x2: x + w });
     }
-    out += '\n';
+    rawText += '\n';
+
+    const hLines = [];
+    const vLines = [];
+    try {
+      const opList = await page.getOperatorList();
+      const stack = [];
+      let ctm = [1, 0, 0, 1, 0, 0];
+      const mul = (m1, m2) => [
+        m1[0] * m2[0] + m1[2] * m2[1], m1[1] * m2[0] + m1[3] * m2[1],
+        m1[0] * m2[2] + m1[2] * m2[3], m1[1] * m2[2] + m1[3] * m2[3],
+        m1[0] * m2[4] + m1[2] * m2[5] + m1[4], m1[1] * m2[4] + m1[3] * m2[5] + m1[5]
+      ];
+      const pt = (x, y) => [ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]];
+      let curX = 0, curY = 0;
+      for (let i = 0; i < opList.fnArray.length; i++) {
+        const fn = opList.fnArray[i];
+        const args = opList.argsArray[i];
+        if (fn === OPS.save) { stack.push(ctm.slice()); }
+        else if (fn === OPS.restore) { if (stack.length) ctm = stack.pop(); }
+        else if (fn === OPS.transform && Array.isArray(args) && args.length >= 6) { ctm = mul(ctm, args); }
+        else if (fn === OPS.constructPath && Array.isArray(args) && args.length >= 2) {
+          const [ops, coords] = args;
+          let ci = 0;
+          for (const op of ops) {
+            if (op === OPS.moveTo) { curX = coords[ci++]; curY = coords[ci++]; }
+            else if (op === OPS.lineTo) {
+              const nx = coords[ci++], ny = coords[ci++];
+              const [px1, py1] = pt(curX, curY);
+              const [px2, py2] = pt(nx, ny);
+              if (Math.abs(py2 - py1) < 0.8 && Math.abs(px2 - px1) > 8) {
+                hLines.push({ y: (py1 + py2) / 2, x1: Math.min(px1, px2), x2: Math.max(px1, px2) });
+              } else if (Math.abs(px2 - px1) < 0.8 && Math.abs(py2 - py1) > 8) {
+                vLines.push({ x: (px1 + px2) / 2, y1: Math.min(py1, py2), y2: Math.max(py1, py2) });
+              }
+              curX = nx; curY = ny;
+            } else if (op === OPS.rectangle) {
+              const rx = coords[ci++], ry = coords[ci++], rw = coords[ci++], rh = coords[ci++];
+              const [p1x, p1y] = pt(rx, ry);
+              const [p2x, p2y] = pt(rx + rw, ry + rh);
+              const minX = Math.min(p1x, p2x), maxX = Math.max(p1x, p2x);
+              const minY = Math.min(p1y, p2y), maxY = Math.max(p1y, p2y);
+              if (maxX - minX > 8) {
+                hLines.push({ y: minY, x1: minX, x2: maxX });
+                if (maxY - minY >= 3) hLines.push({ y: maxY, x1: minX, x2: maxX });
+              }
+              if (maxY - minY > 8) {
+                vLines.push({ x: minX, y1: minY, y2: maxY });
+                if (maxX - minX >= 3) vLines.push({ x: maxX, y1: minY, y2: maxY });
+              }
+            } else if (op === OPS.curveTo) ci += 6;
+            else if (op === OPS.curveTo2 || op === OPS.curveTo3) ci += 4;
+          }
+        }
+      }
+    } catch (e) { /* respaldo solo texto si un PDF no expone líneas */ }
+
+    pages.push({ pageNum: p, width: vp.width, height: vp.height, items, hLines, vLines });
   }
   await pdf.destroy();
-  return out;
+  return { text: rawText, pages };
+}
+
+async function extractPdfText(file) {
+  return (await extractPdfStructured(file)).text;
 }
 
 const AREA_HEADERS = [
@@ -3299,53 +3393,447 @@ const AREA_HEADERS = [
   { id: 'ciencia_tecnologia', re: /CIENCIA\s+Y\s+TECNOLOG[IÍ]A/g },
   { id: '_fin', re: /COMPETENCIAS\s+TRANSVERSALES|Competencias\s+transversales|Comentario\s+General|COMENTARIO\s+GENERAL|Situaci[oó]n\s+al\s+finalizar|SITUACI[OÓ]N\s+AL\s+FINALIZAR|Inasistencias?|INASISTENCIAS?/g }
 ];
-// Verbos con que empiezan las competencias del CNEB (sirven para separar filas)
 // Encabezado del SIAGIE → área de la ficha, según el nivel
 const SIAGIE_MAP = {
-  inicial:    { matematica: 'matematica_ini', comunicacion: 'comunicacion_ini', castellano: 'otras_ini', personal_social: 'personal_social_ini', ciencia_tecnologia: 'ciencia_ini', religion: 'otras_ini', dpcc: 'personal_social_ini', ccss: 'personal_social_ini', ept: 'otras_ini', arte: 'comunicacion_ini', educacion_fisica: 'psicomotriz', ingles: 'otras_ini' },
-  primaria:   { castellano: 'otras', religion: 'religion_sec', ept: 'otras', dpcc: 'personal_social', ccss: 'personal_social', psicomotriz: 'educacion_fisica' },
-  secundaria: { castellano: 'otras_sec', religion: 'religion_sec', personal_social: 'dpcc', psicomotriz: 'educacion_fisica' }
+  inicial:    { matematica: 'matematica_ini', comunicacion: 'comunicacion_ini', castellano: 'castellano_ini', personal_social: 'personal_social_ini', ciencia_tecnologia: 'ciencia_ini', religion: 'personal_social_ini', dpcc: 'personal_social_ini', ccss: 'personal_social_ini', ept: 'otras_ini', arte: 'comunicacion_ini', educacion_fisica: 'psicomotriz', ingles: 'otras_ini', transversales: 'otras_ini' },
+  primaria:   { castellano: 'castellano', religion: 'religion_sec', ept: 'otras', dpcc: 'personal_social', ccss: 'personal_social', psicomotriz: 'educacion_fisica', transversales: 'otras' },
+  secundaria: { castellano: 'castellano', religion: 'religion_sec', personal_social: 'dpcc', psicomotriz: 'educacion_fisica', transversales: 'otras_sec' }
 };
 const COMP_START = /(?:^|\n|\s)(?=(?:Asume la experiencia|Construye|Convive|Se comunica|Se expresa|Se desenvuelve|Lee diversos|Escribe diversos|Resuelve problemas|Indaga|Explica el mundo|Dise[ñn]a y construye|Aprecia de manera|Crea proyectos|Asume una vida|Interact[uú]a a trav[eé]s|Gestiona (?:responsablemente|proyectos|su aprendizaje)|Conoce a Dios|Cultiva y valora)\b)/g;
 const GRADE_TOKEN = /(?:^|[\s|])(AD|A|B|C)(?=[\s|]|$)/g;
 const NOTA_RANK = { C: 0, B: 1, A: 2, AD: 3 };
+const GRADO_ORD_MAP = { PRIMERO: '1.°', SEGUNDO: '2.°', TERCERO: '3.°', CUARTO: '4.°', QUINTO: '5.°', SEXTO: '6.°' };
 
 function gradesIn(text) { return Array.from(text.matchAll(GRADE_TOKEN), m => m[1]); }
 function summarizeNotas(notas) {
+  const valid = notas.filter(n => n in NOTA_RANK);
+  if (!valid.length) return '';
   // Mediana redondeada hacia abajo (criterio conservador)
-  const r = notas.map(n => NOTA_RANK[n]).sort((a, b) => a - b);
+  const r = valid.map(n => NOTA_RANK[n]).sort((a, b) => a - b);
   const med = r[Math.floor((r.length - 1) / 2)];
   return Object.keys(NOTA_RANK).find(k => NOTA_RANK[k] === med);
+}
+
+// Reconstruye el texto de una celda respetando saltos de línea (y desc, x asc)
+function joinCellItems(items) {
+  if (!items.length) return '';
+  const sorted = items.slice().sort((a, b) => (Math.abs(b.y - a.y) > 2.5 ? b.y - a.y : a.x - b.x));
+  const lines = [];
+  let cur = [];
+  let curY = null;
+  for (const it of sorted) {
+    if (curY === null || Math.abs(it.y - curY) <= 2.5) {
+      cur.push(it);
+      if (curY === null) curY = it.y;
+    } else {
+      lines.push(cur.sort((a, b) => a.x - b.x).map(t => t.str).join(' ').replace(/\s+/g, ' ').trim());
+      cur = [it];
+      curY = it.y;
+    }
+  }
+  if (cur.length) lines.push(cur.sort((a, b) => a.x - b.x).map(t => t.str).join(' ').replace(/\s+/g, ' ').trim());
+  return lines.filter(Boolean).join(' ')
+    .replace(/\uFFFD/g, '-')
+    .replace(/([a-záéíóúñ])- ([a-záéíóúñ])/gi, '$1-$2')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function dedupSortedDesc(vals, tol = 2.5) {
+  const sorted = vals.slice().sort((a, b) => b - a);
+  const out = [];
+  for (const v of sorted) {
+    if (!out.length || Math.abs(out[out.length - 1] - v) > tol) out.push(v);
+  }
+  return out;
+}
+
+function mapSiagieAreaName(rawName, nivP, compTitle) {
+  const areaDe = id => (SIAGIE_MAP[nivP] && SIAGIE_MAP[nivP][id]) || id;
+  let stripped = String(rawName || '');
+  while (/\([^()]*\)/.test(stripped)) stripped = stripped.replace(/\([^()]*\)/g, ' ');
+  const clean = normU(stripped).replace(/\s+/g, ' ').trim();
+  const tests = [
+    ['dpcc', /DESARROLLO\s+PERSONAL.*CIUDADAN/],
+    ['ccss', /CIENCIAS\s+SOCIALES/],
+    ['personal_social', /PERSONAL\s+SOCIAL/],
+    ['psicomotriz', /PSICOMOTRIZ/],
+    ['educacion_fisica', /EDUCACION\s+FISICA/],
+    ['castellano', /CASTELLANO\s+COMO\s+SEGUNDA\s+LENGUA/],
+    ['ingles', /\bINGLES\b/],
+    ['comunicacion', /\bCOMUNICACION\b/],
+    ['arte', /ARTE\s+Y\s+CULTURA/],
+    ['religion', /EDUCACION\s+RELIGIOSA/],
+    ['ept', /EDUCACION\s+PARA\s+EL\s+TRABAJO/],
+    ['matematica', /\bMATEMATICA\b/],
+    ['ciencia_tecnologia', /CIENCIA\s+Y\s+TECNOLOGIA/],
+    ['transversales', /TRANSVERSALES/]
+  ];
+  for (const [key, re] of tests) {
+    if (re.test(clean)) return areaDe(key);
+  }
+  // Respaldo por texto de competencia si la celda de área vino vacía
+  const ct = normU(compTitle || '');
+  if (/ENTORNOS\s+VIRTUALES|APRENDIZAJE\s+DE\s+MANERA\s+AUTONOMA/.test(ct)) return areaDe('transversales');
+  if (/RESUELVE\s+PROBLEMAS/.test(ct)) return areaDe('matematica');
+  if (/INDAGA\s+MEDIANTE|EXPLICA\s+EL\s+MUNDO|DISENA\s+Y\s+CONSTRUYE/.test(ct)) return areaDe('ciencia_tecnologia');
+  if (/DESENVUELVE\s+DE\s+MANERA\s+AUTONOMA|ASUME\s+UNA\s+VIDA|INTERACTUA\s+A\s+TRAVES/.test(ct)) return areaDe(nivP === 'inicial' ? 'psicomotriz' : 'educacion_fisica');
+  if (/APRECIA\s+DE\s+MANERA|CREA\s+PROYECTOS/.test(ct)) return areaDe(nivP === 'inicial' ? 'comunicacion' : 'arte');
+  if (/DIOS|CREENCIA\s+RELIGIOSA|DOCTRINA\s+DE\s+SU\s+PROPIA\s+RELIGION/.test(ct)) return areaDe(nivP === 'inicial' ? 'personal_social' : 'religion');
+  if (/PROYECTOS\s+DE\s+EMPRENDIMIENTO/.test(ct)) return areaDe('ept');
+  if (/INTERPRETACIONES\s+HISTORICAS|ESPACIO\s+Y\s+EL\s+AMBIENTE|RECURSOS\s+ECONOMICOS/.test(ct)) return areaDe(nivP === 'secundaria' ? 'ccss' : 'personal_social');
+  if (/CONSTRUYE\s+SU\s+IDENTIDAD|CONVIVE\s+Y\s+PARTICIPA/.test(ct)) return areaDe(nivP === 'secundaria' ? 'dpcc' : 'personal_social');
+  if (/INGLES/.test(ct)) return areaDe('ingles');
+  if (/LENGUA\s+MATERNA/.test(ct)) return areaDe('comunicacion');
+  return '';
+}
+
+function parseSiagieHeader(flat, fileName) {
+  const h = { anio: '', nombres: '', codigo: '', grado: '', edad: '', nivel: '' };
+  const y = flat.match(/ESTUDIANTE\s*[-–]\s*(20\d{2})/i) || flat.match(/(?:A[ñn]o|Periodo|Período)\s*(?:lectivo|escolar)?\s*:?\s*(20\d{2})/i);
+  if (y) h.anio = y[1];
+
+  const cod = flat.match(/C[oó]digo\s+del\s+estudiante\s*:?\s*(\d{8,14})/i) || flat.match(/(?:^|\s)(\d{14})(?=\s|$)/) || fileName.match(/(\d{14})/);
+  if (cod) h.codigo = cod[1];
+
+  const nm = flat.match(/Apellidos\s+y\s+nombres\s+del\s+estudiante\s*:?\s*([A-ZÁÉÍÓÚÜÑ][A-ZÁÉÍÓÚÜÑ' ,.-]{2,}?)(?=\s+(?:C[oó]digo|DNI|Grado|Edad|Secci[oó]n|Nivel|\d{8,}))/i)
+          || flat.match(/Apellidos\s+y\s+nombres\s*:?\s*([A-ZÁÉÍÓÚÜÑ][A-ZÁÉÍÓÚÜÑ' ,.-]{2,}?)(?=\s+(?:C[oó]digo|DNI|Grado|Edad|Secci[oó]n|Nivel|\d{8,}))/i);
+  if (nm) h.nombres = nm[1].replace(/\s+/g, ' ').replace(/\s*,\s*/g, ', ').replace(/[ ,]+$/, '').trim();
+  if (!h.nombres) h.nombres = fileName.replace(/\.pdf$/i, '').replace(/\s*[-–_]\s*\d+.*$/, '').replace(/_/g, ' ').trim();
+
+  const nivM = flat.match(/Nivel\s*:?\s*(INICIAL(?:\s*[-–]\s*(?:JARD[IÍ]N|CUNA|PRONOEI))?|PRIMARIA|SECUNDARIA)/i);
+  const nivKey = nivM ? (/INICIAL/i.test(nivM[1]) ? 'inicial' : /SECUNDARIA/i.test(nivM[1]) ? 'secundaria' : 'primaria') : '';
+  h.nivel = nivKey;
+
+  const secM = flat.match(/Secci[oó]n\s*:?\s*([A-ZÁÉÍÓÚÑ0-9][A-ZÁÉÍÓÚÑ0-9 ._-]{0,24}?)(?=\s+(?:Apellidos|C[oó]digo|DNI|Nivel|Grado|Edad|Instituci[oó]n|$))/i);
+  const secStr = secM ? secM[1].trim() : '';
+
+  const edadM = flat.match(/Edad\s*:?\s*(?:Grupo\s+)?(\d+\s*a[ñn]os?)/i);
+  const gM = flat.match(/Grado\s*:?\s*(PRIMERO|SEGUNDO|TERCERO|CUARTO|QUINTO|SEXTO|\d+\s*[°º.]?(?:\s*a[ñn]os?)?)/i);
+
+  if (nivKey === 'inicial' || (edadM && !gM)) {
+    const ed = edadM ? edadM[1].replace(/\s+/g, ' ').trim().toLowerCase() : '';
+    if (ed) h.edad = ed;
+    if (ed) h.grado = `${ed} de Inicial${secStr ? ` "${secStr}"` : ''}`;
+    else if (secStr) h.grado = `Inicial "${secStr}"`;
+  } else if (gM) {
+    const rawG = normU(gM[1]).replace(/\s+/g, '');
+    let gr = GRADO_ORD_MAP[rawG];
+    if (!gr) gr = /^\d/.test(rawG) ? rawG.replace(/^(\d+).*$/, '$1.°') : gM[1].trim();
+    const nivLabel = nivKey === 'secundaria' ? 'Secundaria' : nivKey === 'primaria' ? 'Primaria' : '';
+    h.grado = gr + (nivLabel ? ` de ${nivLabel}` : '') + (secStr ? ` "${secStr}"` : '');
+  }
+  return h;
+}
+
+function parseSiagieAttendance(pages) {
+  let found = false;
+  let inasJust = 0, inasInjust = 0, tardJust = 0, tardInjust = 0;
+  for (const pg of pages) {
+    const inasHdr = pg.items.find(it => /^Inasistencias?$/i.test(it.str.trim()));
+    const tardHdr = pg.items.find(it => /^Tardanzas?$/i.test(it.str.trim()));
+    if (!inasHdr || !tardHdr) continue;
+    const perRows = pg.items.filter(it => /^B[1-4]$/i.test(it.str.trim()) && it.y < inasHdr.y);
+    if (!perRows.length) continue;
+    found = true;
+    // Detecta las 4 subcolumnas (Justificadas / Injustificadas x 2) por posición X
+    const subHdrs = pg.items
+      .filter(it => /^(Justificadas|Injustificadas)$/i.test(it.str.trim()) && it.y < inasHdr.y && it.y > Math.max(...perRows.map(r => r.y)))
+      .sort((a, b) => a.x - b.x);
+    const colCenters = subHdrs.length === 4
+      ? subHdrs.map(h => h.x + h.w / 2)
+      : [174, 285, 395, 505];
+    for (const pr of perRows) {
+      const rowVals = pg.items
+        .filter(it => it !== pr && Math.abs(it.y - pr.y) <= 3 && it.x > pr.x + 20)
+        .sort((a, b) => a.x - b.x);
+      for (const rv of rowVals) {
+        const cx = rv.x + rv.w / 2;
+        let bestCol = 0, bestDist = Infinity;
+        colCenters.forEach((cc, idx) => { const d = Math.abs(cx - cc); if (d < bestDist) { bestDist = d; bestCol = idx; } });
+        const num = parseInt(rv.str.trim(), 10);
+        if (!isNaN(num) && num > 0) {
+          if (bestCol === 0) inasJust += num;
+          else if (bestCol === 1) inasInjust += num;
+          else if (bestCol === 2) tardJust += num;
+          else if (bestCol === 3) tardInjust += num;
+        }
+      }
+    }
+    break;
+  }
+  if (!found) return null;
+  const totalInas = inasJust + inasInjust;
+  const totalTard = tardJust + tardInjust;
+  const out = {
+    asist_reg: totalInas === 0 ? 'Siempre' : totalInas <= 10 ? 'Ocasionalmente' : 'Casi Nunca',
+    asist_reg_desc: totalInas === 0
+      ? 'Sin inasistencias registradas en el SIAGIE (B1–B4).'
+      : `Registró ${totalInas} inasistencia(s) en el SIAGIE (${inasJust} justificadas, ${inasInjust} injustificadas).`,
+    asist_punt: totalTard === 0 ? 'Siempre' : totalTard <= 10 ? 'Ocasionalmente' : 'Casi Nunca',
+    asist_punt_desc: totalTard === 0
+      ? 'Sin tardanzas registradas en el SIAGIE (B1–B4).'
+      : `Registró ${totalTard} tardanza(s) en el SIAGIE (${tardJust} justificadas, ${tardInjust} injustificadas).`,
+    asist_just: '',
+    asist_just_desc: ''
+  };
+  const totalEventos = totalInas + totalTard;
+  if (totalEventos > 0) {
+    const just = inasJust + tardJust;
+    const injust = inasInjust + tardInjust;
+    out.asist_just = injust === 0 ? 'Siempre' : just > 0 ? 'Ocasionalmente' : 'Casi Nunca';
+    out.asist_just_desc = `De ${totalEventos} inasistencia(s)/tardanza(s) registradas en el SIAGIE, ${just} fueron justificadas y ${injust} injustificadas.`;
+  }
+  return out;
+}
+
+function parseSiagieComment(pages, flat) {
+  for (const pg of pages) {
+    const hdr = pg.items.find(it => /^Comentario\s+General$/i.test(it.str.trim()));
+    if (!hdr) continue;
+    const stopItem = pg.items
+      .filter(it => it.y < hdr.y - 4 && /^(Inasistencias?|Per[ií]odo|Tardanzas?|Situaci[oó]n\s+al\s+finalizar|Firma)/i.test(it.str.trim()))
+      .sort((a, b) => b.y - a.y)[0];
+    const minY = stopItem ? stopItem.y + 4 : 0;
+    const bodyItems = pg.items.filter(it => it.y < hdr.y - 4 && it.y > minY && !/^P[aá]gina\s+\d+/i.test(it.str.trim()));
+    const txt = joinCellItems(bodyItems);
+    if (txt.length > 3) return txt;
+  }
+  const com = flat.match(/Comentario\s+General\s*:?\s*(.+?)(?=\s+(?:Per[ií]odo|Inasistencia|Situaci[oó]n\s+al\s+finalizar|Firma|Director|$))/i);
+  return (com && com[1].trim().length > 3) ? com[1].trim() : '';
+}
+
+function snapVLine(vXs, fallback, minX, maxX) {
+  const cands = vXs.filter(x => x >= minX && x <= maxX);
+  if (!cands.length) return fallback;
+  return cands.reduce((best, x) => Math.abs(x - fallback) < Math.abs(best - fallback) ? x : best, cands[0]);
+}
+
+function extractRowsFromTableBand(pg, opts) {
+  const { yTop, yBot, rowYs, areaYs, areaColRight, compColLeft, compColRight, bRanges, finalColLeft, isTransversal, lastAreaRef } = opts;
+  const rows = [];
+  const validGrade = s => /^(AD|A|B|C|\d{1,2})$/.test(s);
+
+  for (let i = 0; i < rowYs.length - 1; i++) {
+    const rTop = rowYs[i], rBot = rowYs[i + 1];
+    if (rTop - rBot < 8) continue;
+    if (rTop > yTop + 3 || rBot < yBot - 3) continue;
+    const rMid = (rTop + rBot) / 2;
+    const inRow = it => (it.y + it.h * 0.35) <= rTop + 1.5 && (it.y + it.h * 0.35) >= rBot - 1.5;
+
+    let rawArea = '';
+    if (!isTransversal) {
+      let aTop = rTop, aBot = rBot;
+      for (let j = 0; j < areaYs.length - 1; j++) {
+        if (rMid <= areaYs[j] + 1.5 && rMid >= areaYs[j + 1] - 1.5) {
+          aTop = areaYs[j]; aBot = areaYs[j + 1]; break;
+        }
+      }
+      const areaItems = pg.items.filter(it => it.x < areaColRight - 0.5 && (it.y + it.h * 0.35) <= aTop + 1.5 && (it.y + it.h * 0.35) >= aBot - 1.5);
+      rawArea = joinCellItems(areaItems);
+      if (rawArea) lastAreaRef.value = rawArea;
+      else rawArea = lastAreaRef.value;
+    }
+
+    const compItems = pg.items.filter(it => inRow(it) && it.x >= compColLeft - 0.5 && it.x < compColRight - 0.5);
+    const compTitle = joinCellItems(compItems);
+    if (!compTitle) continue;
+
+    const finalItems = pg.items.filter(it => inRow(it) && it.x >= finalColLeft - 1);
+    const finalTok = finalItems.map(it => it.str.trim()).find(validGrade) || '';
+
+    const bNL = ['', '', '', ''];
+    const bDesc = ['', '', '', ''];
+    bRanges.forEach((br, bi) => {
+      const nlTok = pg.items
+        .filter(it => inRow(it) && it.x >= br.nlMin - 1 && it.x < br.nlMax - 0.5)
+        .map(it => it.str.trim())
+        .find(validGrade) || '';
+      bNL[bi] = nlTok;
+      const dItems = pg.items.filter(it => inRow(it) && it.x >= br.descMin - 0.5 && it.x < br.descMax - 0.5);
+      bDesc[bi] = joinCellItems(dItems);
+    });
+
+    const effectiveNL = finalTok || bNL[3] || bNL[2] || bNL[1] || bNL[0] || '';
+    const effectiveDesc = bDesc[3] || bDesc[2] || bDesc[1] || bDesc[0] || '';
+
+    rows.push({ rawArea, compTitle, finalNL: finalTok, bNL, bDesc, effectiveNL, effectiveDesc, isTransversal });
+  }
+  return rows;
+}
+
+function buildBimestreRanges(nlHdrs, finalColLeft, vXs) {
+  return nlHdrs.map((nh, idx) => {
+    const nlMin = snapVLine(vXs, nh.x - 5, nh.x - 10, nh.x);
+    const nlMax = snapVLine(vXs, nh.x2 + 5, nh.x2 + 1, nh.x2 + 11);
+    const nextNlMin = idx < nlHdrs.length - 1
+      ? snapVLine(vXs, nlHdrs[idx + 1].x - 5, nlHdrs[idx + 1].x - 10, nlHdrs[idx + 1].x)
+      : finalColLeft;
+    return { nlMin, nlMax, descMin: nlMax, descMax: nextNlMin };
+  });
+}
+
+function parseSiagieStructured(doc, fileName) {
+  const text = (doc.text || '').replace(/[ \t\u00a0]+/g, ' ');
+  const flat = text.replace(/\s+/g, ' ').trim();
+  const hdr = parseSiagieHeader(flat, fileName);
+  const nivP = hdr.nivel || nivelDeGrado(hdr.grado) || 'primaria';
+  const r = {
+    anio: hdr.anio, nombres: hdr.nombres, codigo: hdr.codigo, grado: hdr.grado, edad: hdr.edad,
+    areas: {}, recomendaciones: '',
+    asist_reg: '', asist_reg_desc: '', asist_punt: '', asist_punt_desc: '', asist_just: '', asist_just_desc: ''
+  };
+
+  const pages = doc.pages || [];
+  const allRows = [];
+  const lastAreaRef = { value: '' };
+  let geometryUsed = false;
+
+  for (const pg of pages) {
+    // 1) Tabla principal de áreas curriculares
+    const areaHdr = pg.items.find(it => /^Área\s+curricular$/i.test(it.str.trim()));
+    const compHdr = pg.items.find(it => /^Competencias$/i.test(it.str.trim()));
+    const transHdr = pg.items.find(it => /^Competencias\s+transversales/i.test(it.str.trim()));
+
+    if (areaHdr && compHdr && pg.hLines.length >= 4) {
+      const nlHdrs = pg.items
+        .filter(it => /^NL$/i.test(it.str.trim()) && Math.abs(it.y - areaHdr.y) < 16 && it.x > compHdr.x && it.x < 520)
+        .sort((a, b) => a.x - b.x);
+      if (nlHdrs.length === 4) {
+        const stopY = transHdr ? transHdr.y + 12 : 0;
+        const mainVXs = dedupSortedDesc(pg.vLines.filter(l => l.y1 < areaHdr.y && l.y2 > stopY).map(l => l.x), 2);
+        const areaColLeft = snapVLine(mainVXs, 30, 20, areaHdr.x);
+        const areaColRight = snapVLine(mainVXs, 79, areaHdr.x2 + 1, compHdr.x - 10);
+        const compColLeft = areaColRight;
+        const compColRight = snapVLine(mainVXs, nlHdrs[0].x - 5, nlHdrs[0].x - 10, nlHdrs[0].x);
+        const finalHdr = pg.items.find(it => /alcanzado/i.test(it.str) && Math.abs(it.y - areaHdr.y) < 25 && it.x > nlHdrs[3].x);
+        const finalFallback = finalHdr ? Math.min(finalHdr.x - 5, 532) : 532;
+        const finalColLeft = snapVLine(mainVXs, finalFallback, finalFallback - 8, finalFallback + 8);
+        const bRanges = buildBimestreRanges(nlHdrs, finalColLeft, mainVXs);
+
+        const minNlY = Math.min(...nlHdrs.map(n => n.y));
+        const compHLines = pg.hLines.filter(l => l.x1 >= compColLeft - 8 && l.x1 <= compColLeft + 8 && l.x2 >= compColRight - 8);
+        const areaHLines = pg.hLines.filter(l => l.x1 <= areaColLeft + 8 && l.x2 >= areaColRight - 8 && l.x2 <= compColRight);
+
+        const headerBotCandidates = dedupSortedDesc(compHLines.map(l => l.y).filter(y => y < minNlY + 1));
+        const tableTopY = headerBotCandidates[0];
+        if (tableTopY !== undefined) {
+          const rowYs = dedupSortedDesc(compHLines.map(l => l.y).filter(y => y <= tableTopY + 2 && y >= stopY));
+          const areaYs = dedupSortedDesc(areaHLines.map(l => l.y).filter(y => y <= tableTopY + 2 && y >= stopY));
+          if (rowYs.length >= 2) {
+            geometryUsed = true;
+            const tableBotY = rowYs[rowYs.length - 1];
+            const extracted = extractRowsFromTableBand(pg, {
+              yTop: tableTopY, yBot: tableBotY, rowYs, areaYs,
+              areaColRight, compColLeft, compColRight, bRanges, finalColLeft,
+              isTransversal: false, lastAreaRef
+            });
+            allRows.push(...extracted);
+          }
+        }
+      }
+    }
+
+    // 2) Tabla de Competencias transversales / No asociada(s) a área(s)
+    if (transHdr && pg.hLines.length >= 4) {
+      const tNlHdrs = pg.items
+        .filter(it => /^NL$/i.test(it.str.trim()) && Math.abs(it.y - transHdr.y) < 16 && it.x > transHdr.x && it.x < 520)
+        .sort((a, b) => a.x - b.x);
+      if (tNlHdrs.length === 4) {
+        const legendHdr = pg.items.find(it => /^LOGRO\s+DESTACADO$/i.test(it.str.trim()) && it.y < transHdr.y);
+        const stopY = legendHdr ? legendHdr.y + 8 : 0;
+        const transVXs = dedupSortedDesc(pg.vLines.filter(l => l.y1 < transHdr.y + 5 && l.y2 > stopY).map(l => l.x), 2);
+        const compColLeft = snapVLine(transVXs, 30, 20, transHdr.x);
+        const compColRight = snapVLine(transVXs, tNlHdrs[0].x - 5, tNlHdrs[0].x - 10, tNlHdrs[0].x);
+        const tFinalHdr = pg.items.find(it => /NL\s*alcanzado|alcanzado/i.test(it.str) && Math.abs(it.y - transHdr.y) < 22 && it.x > tNlHdrs[3].x);
+        const tFinalFallback = tFinalHdr ? Math.min(tFinalHdr.x - 4, 528) : 528;
+        const finalColLeft = snapVLine(transVXs, tFinalFallback, tFinalFallback - 8, tFinalFallback + 8);
+        const bRanges = buildBimestreRanges(tNlHdrs, finalColLeft, transVXs);
+
+        const minNlY = Math.min(...tNlHdrs.map(n => n.y));
+        const transHLines = pg.hLines.filter(l => l.x1 <= 38 && l.x2 >= compColRight - 10 && l.x2 <= compColRight + 15);
+        const hdrBots = dedupSortedDesc(transHLines.map(l => l.y).filter(y => y < minNlY - 5 && y >= stopY));
+        const tTopY = hdrBots[0];
+        if (tTopY !== undefined) {
+          const rowYs = dedupSortedDesc(transHLines.map(l => l.y).filter(y => y <= tTopY + 2 && y >= stopY));
+          if (rowYs.length >= 2) {
+            geometryUsed = true;
+            const extracted = extractRowsFromTableBand(pg, {
+              yTop: tTopY, yBot: rowYs[rowYs.length - 1], rowYs, areaYs: [],
+              areaColRight: compColLeft, compColLeft, compColRight, bRanges, finalColLeft,
+              isTransversal: true, lastAreaRef: { value: 'COMPETENCIAS TRANSVERSALES' }
+            });
+            allRows.push(...extracted);
+          }
+        }
+      }
+    }
+  }
+
+  // Si el PDF no tenía estructura geométrica SIAGIE estándar, usa el respaldo por texto
+  if (!geometryUsed || !allRows.length) {
+    return parseSiagieText(doc.text || '', fileName);
+  }
+
+  // Agrupar filas extraídas por área de la ficha manteniendo el orden exacto de la boleta
+  const areaDe = id => (SIAGIE_MAP[nivP] && SIAGIE_MAP[nivP][id]) || id;
+  const byArea = new Map();
+  for (const row of allRows) {
+    const areaId = row.isTransversal
+      ? areaDe('transversales')
+      : mapSiagieAreaName(row.rawArea, nivP, row.compTitle);
+    if (!areaId) continue;
+    if (!byArea.has(areaId)) byArea.set(areaId, []);
+    byArea.get(areaId).push(row);
+  }
+
+  byArea.forEach((rows, areaId) => {
+    const validGrades = rows.map(x => x.effectiveNL).filter(Boolean);
+    const rowsWithDesc = rows.filter(x => x.effectiveDesc);
+    if (!validGrades.length && !rowsWithDesc.length) return; // p. ej. Inglés vacío en Primaria
+
+    const nota = summarizeNotas(validGrades);
+    const nComp = (COMPETENCIAS[areaId] || []).length;
+    const comps = Array.from({ length: nComp }, () => '');
+    rows.forEach((row, idx) => {
+      if (!row.effectiveNL) return;
+      const mi = matchComp(areaId, row.compTitle);
+      if (mi >= 0 && mi < nComp) comps[mi] = row.effectiveNL;
+      else if (idx < nComp && !comps[idx]) comps[idx] = row.effectiveNL;
+    });
+
+    // Conservar tal cual las conclusiones descriptivas de la tarjeta SIAGIE
+    let desc = '';
+    if (rowsWithDesc.length === 1 && rows.length === 1 && !/^otras/.test(areaId)) {
+      desc = rowsWithDesc[0].effectiveDesc;
+    } else if (rowsWithDesc.length > 0) {
+      desc = rowsWithDesc
+        .map(row => `- ${row.compTitle}${row.effectiveNL ? ` (${row.effectiveNL})` : ''}: ${row.effectiveDesc}`)
+        .join('\n');
+    }
+
+    r.areas[areaId] = { nota, desc, comps };
+  });
+
+  r.recomendaciones = parseSiagieComment(pages, flat);
+  const asist = parseSiagieAttendance(pages);
+  if (asist) Object.assign(r, asist);
+  return r;
 }
 
 function parseSiagieText(rawText, fileName) {
   const text = rawText.replace(/[ \t\u00a0]+/g, ' ');
   const flat = text.replace(/\s+/g, ' ').trim();
-  const r = { anio: '', nombres: '', codigo: '', grado: '', areas: {}, recomendaciones: '' };
+  const hdr = parseSiagieHeader(flat, fileName);
+  const r = {
+    anio: hdr.anio, nombres: hdr.nombres, codigo: hdr.codigo, grado: hdr.grado, edad: hdr.edad,
+    areas: {}, recomendaciones: '',
+    asist_reg: '', asist_reg_desc: '', asist_punt: '', asist_punt_desc: '', asist_just: '', asist_just_desc: ''
+  };
 
-  const y = flat.match(/ESTUDIANTE\s*[-–]\s*(20\d{2})/i) || flat.match(/(?:A[ñn]o|Periodo|Período)\s*(?:lectivo|escolar)?\s*:?\s*(20\d{2})/i);
-  if (y) r.anio = y[1];
-
-  const cod = flat.match(/C[oó]digo\s+del\s+estudiante\s*:?\s*(\d{8,14})/i) || flat.match(/(?:^|\s)(\d{14})(?=\s|$)/) || fileName.match(/(\d{14})/);
-  if (cod) r.codigo = cod[1];
-
-  const nm = flat.match(/Apellidos\s+y\s+nombres\s+del\s+estudiante\s*:?\s*([A-ZÁÉÍÓÚÜÑ][A-ZÁÉÍÓÚÜÑ' ,.-]{3,}?)(?=\s+(?:C[oó]digo|DNI|Grado|Secci[oó]n|Nivel|\d{8,}))/)
-          || flat.match(/Apellidos\s+y\s+nombres\s*:?\s*([A-ZÁÉÍÓÚÜÑ][A-ZÁÉÍÓÚÜÑ' ,.-]{3,}?)(?=\s+(?:C[oó]digo|DNI|Grado|Secci[oó]n|Nivel|\d{8,}))/);
-  if (nm) r.nombres = nm[1].replace(/\s+/g, ' ').replace(/\s*,\s*/g, ', ').replace(/[ ,]+$/, '').trim();
-  if (!r.nombres) r.nombres = fileName.replace(/\.pdf$/i, '').replace(/\s*[-–_]\s*\d+.*$/, '').replace(/_/g, ' ').trim();
-
-  const g = flat.match(/Grado\s*:?\s*(PRIMERO|SEGUNDO|TERCERO|CUARTO|QUINTO|SEXTO|\d+\s*[°º]?(?:\s*A[ÑN]OS)?)/i);
-  const sec = flat.match(/Secci[oó]n\s*:?\s*([A-Z0-9])(?![a-záéíóú])/i);
-  const nivel = flat.match(/Nivel\s*:?\s*(PRIMARIA|SECUNDARIA|INICIAL)/i);
-  if (g) {
-    let gr = g[1].replace(/\s+/g, '');
-    gr = /^\d/.test(gr) ? gr.replace(/[°º]?$/, '°') : gr.charAt(0).toUpperCase() + gr.slice(1).toLowerCase();
-    r.grado = gr + (nivel ? ` de ${nivel[1].charAt(0).toUpperCase() + nivel[1].slice(1).toLowerCase()}` : '') + (sec ? ` "${sec[1].toUpperCase()}"` : '');
-  }
-
-  // Ubica todos los encabezados de área por posición; cada bloque va hasta el siguiente encabezado
+  // Respaldo para PDFs sin tabla vectorial estándar
   const marks = [];
-  const nivP = (nivel && nivel[1].toLowerCase()) || nivelDeGrado(r.grado) || 'primaria';
+  const nivP = hdr.nivel || nivelDeGrado(r.grado) || 'primaria';
   const areaDe = id => (SIAGIE_MAP[nivP] && SIAGIE_MAP[nivP][id]) || id;
   AREA_HEADERS.forEach(h => { for (const m of text.matchAll(h.re)) marks.push({ id: h.id === '_fin' ? '_fin' : areaDe(h.id), pos: m.index, end: m.index + m[0].length }); });
   marks.sort((a, b) => a.pos - b.pos);
@@ -3374,7 +3862,6 @@ function parseSiagieText(rawText, fileName) {
       comps.push({ title: title.slice(0, 90), nota: gs[gs.length - 1] });
     });
     let nota, desc = '';
-    // El nivel de cada competencia se guarda aparte (no como texto): lo usa el redactor en 3 partes
     const lv = (COMPETENCIAS[id] || []).map(() => '');
     if (comps.length) {
       nota = summarizeNotas(comps.map(c => c.nota));
@@ -3382,8 +3869,7 @@ function parseSiagieText(rawText, fileName) {
     } else {
       const gs = gradesIn(block); nota = gs[gs.length - 1];
     }
-    // La conclusión descriptiva del docente sí se conserva como texto
-    const concl = block.replace(/\s+/g, ' ').match(/(?:Conclusi[oó]n(?:es)? descriptivas?:?|LOGROS:?)\s*([^]{20,300}?\.)/i);
+    const concl = block.replace(/\s+/g, ' ').match(/(?:Conclusi[oó]n(?:es)? descriptivas?:?|LOGROS:?)\s*([^]{20,500}?\.)/i);
     if (concl) desc = concl[1].trim();
     r.areas[id] = { nota, desc, comps: lv };
   });
@@ -3399,7 +3885,7 @@ function findExistingStudent(ex) {
   if (!n) return null;
   return students.find(s => normName(s.nombres) === n) || null;
 }
-// Fusiona sin borrar lo que el docente ya escribió a mano
+// Fusiona fielmente los datos del SIAGIE sin borrar lo que el docente ya escribió a mano
 function mergeExtracted(target, ex, fileName) {
   const mark = k => { if (!target.importados.includes(k)) target.importados.push(k); };
   const setIf = (k, v, overwrite) => { if (v && (overwrite || !String(target[k] || '').trim())) { if (target[k] !== v) { target[k] = v; mark(k); } } };
@@ -3407,12 +3893,20 @@ function mergeExtracted(target, ex, fileName) {
   setIf('codigo', ex.codigo, false);
   setIf('anio', ex.anio, true);
   setIf('grado', ex.grado, false);
+  setIf('edad', ex.edad, false);
   Object.entries(ex.areas).forEach(([id, a]) => {
     const t = target.areas[id];
+    if (!t) return;
     if (a.nota && t.nota !== a.nota) { t.nota = a.nota; mark(`area_nota_${id}`); }
-    // La descripción de logros NO se importa del SIAGIE para ninguna área: se redacta con el Asistente (solo se carga el área y su nota).
+    if (a.desc && !String(t.desc || '').trim()) { t.desc = a.desc; mark(`area_desc_${id}`); }
     if (Array.isArray(a.comps)) a.comps.forEach((n, i) => { if (n) t.comps[i] = n; });
   });
+  setIf('asist_reg', ex.asist_reg, false);
+  setIf('asist_reg_desc', ex.asist_reg_desc, false);
+  setIf('asist_punt', ex.asist_punt, false);
+  setIf('asist_punt_desc', ex.asist_punt_desc, false);
+  setIf('asist_just', ex.asist_just, false);
+  setIf('asist_just_desc', ex.asist_just_desc, false);
   setIf('recomendaciones', ex.recomendaciones, false);
   if (!target.adjuntos.includes(fileName)) target.adjuntos.push(fileName);
   target.actualizado = Date.now();
@@ -3435,9 +3929,9 @@ async function processBatchPdfs() {
     document.getElementById('pdf-loading-text').textContent = `Procesando (${i + 1}/${selectedPdfFiles.length}): ${file.name}`;
     setBatchStatus(i, 'Leyendo...', 'text-indigo-600');
     try {
-      const text = await extractPdfText(file);
-      if (text.replace(/\s/g, '').length < 30) { setBatchStatus(i, 'Sin texto (¿escaneado?)', 'text-amber-600'); failed++; continue; }
-      const ex = parseSiagieText(text, file.name);
+      const doc = await extractPdfStructured(file);
+      if ((doc.text || '').replace(/\s/g, '').length < 30) { setBatchStatus(i, 'Sin texto (¿escaneado?)', 'text-amber-600'); failed++; continue; }
+      const ex = parseSiagieStructured(doc, file.name);
       let target = findExistingStudent(ex);
       if (target) updated++; else { target = getEmptyStudentData(); students.push(target); created++; }
       mergeExtracted(target, ex, file.name);

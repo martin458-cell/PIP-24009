@@ -1095,7 +1095,7 @@ export default function TrayectoriaModule({
       {/* Full-Fidelity Bridged Anexo N.° 3 Engine */}
       <div
         className={`bg-white rounded-2xl border border-slate-200 overflow-hidden relative ${
-          isFullscreen ? "flex-1 min-h-0" : "h-[calc(100vh-215px)] min-h-[760px]"
+          isFullscreen ? "flex-1 min-h-0" : "h-[calc(100vh-165px)] min-h-[780px]"
         }`}
       >
         {!iframeReady && (

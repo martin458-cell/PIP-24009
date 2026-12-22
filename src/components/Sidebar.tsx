@@ -24,6 +24,7 @@ import { SCHOOL_LOGO_PATH } from "../assets/schoolLogo";
 
 interface SidebarProps {
   isOpen: boolean;
+  isDesktopCollapsed?: boolean;
   onCloseMobile: () => void;
   activeTab: ActiveTabType;
   onChangeTab: (tab: ActiveTabType) => void;
@@ -46,6 +47,7 @@ interface SidebarProps {
 
 export default function Sidebar({
   isOpen,
+  isDesktopCollapsed = false,
   onCloseMobile,
   activeTab,
   onChangeTab,
@@ -111,9 +113,9 @@ export default function Sidebar({
       {/* Main Sidebar Aside */}
       <aside
         id="contenedor-modulos-portal"
-        className={`fixed top-0 bottom-0 left-0 z-40 w-72 bg-white border-r border-slate-200/90 flex flex-col transition-all duration-300 ease-in-out lg:sticky lg:top-[76px] lg:self-start lg:h-[calc(100vh-92px)] lg:max-h-[calc(100vh-92px)] lg:rounded-2xl lg:border lg:border-slate-200/90 lg:shadow-sm lg:overflow-hidden ${
+        className={`fixed top-0 bottom-0 left-0 z-40 w-72 lg:w-64 xl:w-72 shrink-0 bg-white border-r border-slate-200/90 flex flex-col transition-all duration-300 ease-in-out lg:sticky lg:top-[76px] lg:self-start lg:h-[calc(100vh-88px)] lg:max-h-[calc(100vh-88px)] lg:rounded-2xl lg:border lg:border-slate-200/90 lg:shadow-sm lg:overflow-hidden ${
           isOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full lg:translate-x-0 lg:shadow-sm"
-        }`}
+        } ${isDesktopCollapsed ? "lg:hidden" : ""}`}
       >
         {/* Sidebar Header Brand */}
         <div className="p-4 border-b border-slate-100 flex items-center justify-between shrink-0">

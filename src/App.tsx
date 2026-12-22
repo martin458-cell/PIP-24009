@@ -109,6 +109,7 @@ export default function App() {
 
   // Mobile and Global Modals
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [isDesktopSidebarCollapsed, setIsDesktopSidebarCollapsed] = useState(false);
   const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false);
   const [isPdfModalOpen, setIsPdfModalOpen] = useState(false);
 
@@ -614,6 +615,8 @@ export default function App() {
         onOpenGlobalSearch={() => setIsGlobalSearchOpen(true)}
         onToggleSidebar={() => setIsSidebarOpen(!isSidebarOpen)}
         isSidebarOpen={isSidebarOpen}
+        isDesktopSidebarCollapsed={isDesktopSidebarCollapsed}
+        onToggleDesktopSidebar={() => setIsDesktopSidebarCollapsed((prev) => !prev)}
         activeModuleName={currentModule.name}
         currentUser={currentUser}
         onLogout={handleLogout}
@@ -622,7 +625,7 @@ export default function App() {
 
       {/* Institutional Sub-Ribbon */}
       <div className="bg-white border-b border-slate-200/80 py-2 shadow-2xs hidden sm:block">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-between text-xs">
+        <div className="w-full px-3 sm:px-5 lg:px-6 flex items-center justify-between text-xs">
           <div className="flex items-center gap-2 text-slate-700">
             <School className="w-4 h-4 text-[#D92323]" />
             <span className="font-extrabold text-[#0B1E36]">LEMA:</span>
@@ -637,11 +640,12 @@ export default function App() {
       </div>
 
       {/* Main Workspace Frame (Sidebar + Content) */}
-      <div className="flex-1 flex max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 gap-6 items-start">
+      <div className="flex-1 flex w-full px-3 sm:px-5 lg:px-6 py-4 gap-5 items-start">
         
         {/* Left Modular Sidebar */}
         <Sidebar
           isOpen={isSidebarOpen}
+          isDesktopCollapsed={isDesktopSidebarCollapsed}
           onCloseMobile={() => setIsSidebarOpen(false)}
           activeTab={effectiveActiveTab}
           onChangeTab={(tab) => {
@@ -1323,7 +1327,7 @@ export default function App() {
 
               {/* Subtab: Registro Form */}
               {docenteSubTab === "registro" && (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start max-w-5xl mx-auto animate-fadeIn">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start w-full animate-fadeIn">
                   <div className="lg:col-span-8 bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4">
                     <div className="border-b border-slate-100 pb-3">
                       <p className="text-xs font-black uppercase text-blue-700 tracking-wider">
@@ -1477,7 +1481,7 @@ export default function App() {
                 </div>
               ) : (
                 /* Subtab: Registro Form */
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start max-w-5xl mx-auto animate-fadeIn">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start w-full animate-fadeIn">
                   <div className="lg:col-span-8 bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4">
                     <div className="border-b border-slate-100 pb-3">
                       <p className="text-xs font-black uppercase text-[#D92323] tracking-wider">
@@ -1590,8 +1594,8 @@ export default function App() {
       </div>
 
       {/* Institutional Dignified Footer */}
-      <footer className="bg-slate-900 border-t border-slate-800 py-6 mt-12 z-10 text-white">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 text-center sm:text-left">
+      <footer className="bg-slate-900 border-t border-slate-800 py-5 mt-8 z-10 text-white">
+        <div className="w-full px-3 sm:px-5 lg:px-6 text-center sm:text-left">
           <div className="flex flex-col md:flex-row items-center justify-between gap-4">
             
             <div className="flex items-center gap-3">
