@@ -16,7 +16,8 @@ import {
   Plus,
   FileSpreadsheet,
   Sparkles,
-  LogOut
+  LogOut,
+  GraduationCap
 } from "lucide-react";
 import { SystemModule, ActiveTabType, AuthUser } from "../types";
 import { SCHOOL_LOGO_PATH } from "../assets/schoolLogo";
@@ -33,6 +34,7 @@ interface SidebarProps {
   totalDocentes: number;
   totalAip: number;
   totalBiblioteca?: number;
+  totalTrayectoria?: number;
   modules: SystemModule[];
   onOpenNewDocente: () => void;
   onOpenNewAip: () => void;
@@ -54,6 +56,7 @@ export default function Sidebar({
   totalDocentes,
   totalAip,
   totalBiblioteca = 0,
+  totalTrayectoria = 0,
   modules,
   onOpenNewDocente,
   onOpenNewAip,
@@ -62,12 +65,16 @@ export default function Sidebar({
   onLogout,
   onOpenSecurityModal
 }: SidebarProps) {
+  const isDocenteRole = currentUser?.role === "docente";
+
   // Map icons for dynamic rendering
   const getModuleIcon = (iconName: string, isCurrent: boolean) => {
     const className = `w-4 h-4 shrink-0 ${isCurrent ? "text-white" : "text-slate-500 group-hover:text-slate-900"}`;
     switch (iconName) {
       case "LayoutDashboard":
         return <LayoutDashboard className={className} />;
+      case "GraduationCap":
+        return <GraduationCap className={className} />;
       case "Monitor":
         return <Monitor className={className} />;
       case "BookOpen":
@@ -128,34 +135,36 @@ export default function Sidebar({
           </span>
         </div>
 
-        {/* Quick Action Buttons Row */}
-        <div className="px-3 pt-3 pb-2 grid grid-cols-2 gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              onOpenNewAip();
-              if (window.innerWidth < 1024) onCloseMobile();
-            }}
-            className="flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-[#D92323] border border-red-200/80 text-[11px] font-bold transition-all cursor-pointer truncate shadow-2xs"
-            title="Registrar nueva sesión en el AIP"
-          >
-            <PlusCircle className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">+ Sesión AIP</span>
-          </button>
+        {/* Quick Action Buttons Row (Admin / PIP only) */}
+        {!isDocenteRole && (
+          <div className="px-3 pt-3 pb-2 grid grid-cols-2 gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                onOpenNewAip();
+                if (window.innerWidth < 1024) onCloseMobile();
+              }}
+              className="flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-[#D92323] border border-red-200/80 text-[11px] font-bold transition-all cursor-pointer truncate shadow-2xs"
+              title="Registrar nueva sesión en el AIP"
+            >
+              <PlusCircle className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">+ Sesión AIP</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              onOpenNewDocente();
-              if (window.innerWidth < 1024) onCloseMobile();
-            }}
-            className="flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200/80 text-[11px] font-bold transition-all cursor-pointer truncate shadow-2xs"
-            title="Registrar nuevo docente en el directorio"
-          >
-            <PlusCircle className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">+ Docente</span>
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => {
+                onOpenNewDocente();
+                if (window.innerWidth < 1024) onCloseMobile();
+              }}
+              className="flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200/80 text-[11px] font-bold transition-all cursor-pointer truncate shadow-2xs"
+              title="Registrar nuevo docente en el directorio"
+            >
+              <PlusCircle className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">+ Docente</span>
+            </button>
+          </div>
+        )}
 
         {/* Module Navigation List */}
         <div className="flex-1 overflow-y-auto px-3 py-2 space-y-1.5 custom-scrollbar min-h-0">
@@ -172,7 +181,7 @@ export default function Sidebar({
                   type="button"
                   onClick={() => {
                     onChangeTab(mod.routeTab);
-                    if (window.innerWidth < 1024 && (mod.routeTab === "dashboard" || mod.routeTab === "biblioteca" || mod.routeTab === "metricas" || mod.routeTab === "reportes" || mod.routeTab === "informe-mensual")) {
+                    if (window.innerWidth < 1024 && (mod.routeTab === "dashboard" || mod.routeTab === "trayectoria" || mod.routeTab === "biblioteca" || mod.routeTab === "calendario" || mod.routeTab === "metricas" || mod.routeTab === "reportes" || mod.routeTab === "informe-mensual")) {
                       onCloseMobile();
                     }
                   }}
@@ -226,7 +235,16 @@ export default function Sidebar({
                         {totalBiblioteca}
                       </span>
                     )}
-                    {mod.badge && !["docentes", "aip", "biblioteca"].includes(mod.routeTab) && (
+                    {mod.routeTab === "trayectoria" && (
+                      <span
+                        className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-full tabular-nums ${
+                          isCurrent ? "bg-white/20 text-white" : "bg-indigo-100 text-indigo-800"
+                        }`}
+                      >
+                        {totalTrayectoria}
+                      </span>
+                    )}
+                    {mod.badge && !["docentes", "aip", "biblioteca", "trayectoria"].includes(mod.routeTab) && (
                       <span
                         className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded ${
                           isCurrent ? "bg-amber-400 text-slate-950" : "bg-slate-100 text-slate-600"
@@ -377,7 +395,7 @@ export default function Sidebar({
                   </button>
                 )}
               </div>
-              {onOpenSecurityModal && (
+              {onOpenSecurityModal && !isDocenteRole && (
                 <button
                   type="button"
                   onClick={onOpenSecurityModal}

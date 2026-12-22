@@ -96,14 +96,14 @@ export const HORA_OPTIONS: HoraOption[] = [
   { value: 5.6, label: "5° y 6° Hora Pedagógica" }
 ];
 
-export type ActiveTabType = "dashboard" | "docentes" | "aip" | "biblioteca" | "calendario" | "informe-mensual" | "reportes" | "metricas";
+export type ActiveTabType = "dashboard" | "docentes" | "aip" | "biblioteca" | "calendario" | "informe-mensual" | "reportes" | "metricas" | "trayectoria";
 
 export interface SystemModule {
   id: string;
   code: string;
   name: string;
   shortDescription: string;
-  iconName: "LayoutDashboard" | "Monitor" | "Users" | "BarChart3" | "FileText" | "Boxes" | "Laptop" | "CalendarCheck" | "BookOpen" | "QrCode" | "FolderArchive" | "FileSpreadsheet" | "Calendar";
+  iconName: "LayoutDashboard" | "Monitor" | "Users" | "BarChart3" | "FileText" | "Boxes" | "Laptop" | "CalendarCheck" | "BookOpen" | "QrCode" | "FolderArchive" | "FileSpreadsheet" | "Calendar" | "GraduationCap";
   category: "Pedagógico" | "Administrativo" | "Gestión" | "Innovación";
   status: "activo" | "en_desarrollo" | "planificado";
   badge?: string;
@@ -205,6 +205,18 @@ export const DEFAULT_MODULES: SystemModule[] = [
     badge: "Libros & Tabletas",
     color: "emerald",
     routeTab: "biblioteca"
+  },
+  {
+    id: "mod-trayectoria",
+    code: "MOD-09",
+    name: "Ficha de Trayectoria (Anexo N.° 3)",
+    shortDescription: "Espacio por docente para llenar la Ficha de Trayectoria Educativa del Estudiante (Norma Técnica 2027), importar SIAGIE y exportar a PDF/Word.",
+    iconName: "GraduationCap",
+    category: "Pedagógico",
+    status: "activo",
+    badge: "Anexo 3",
+    color: "red",
+    routeTab: "trayectoria"
   }
 ];
 
@@ -315,6 +327,7 @@ export interface SecurityConfig {
   adminUsername: string; // default: "admin"
   adminPassword: string; // default: "AIP24009"
   institutionalPin: string; // default: "AIP24009"
+  docenteAccessPin?: string; // Clave opcional separada para acceso docente
   whitelistedEmails: string[];
   allowOnlyWhitelistedGoogle: boolean;
   adminEmail: string;
@@ -465,5 +478,59 @@ export interface LibroStock {
   createdAt: string;
   updatedAt?: string;
 }
+
+// =========================================================================
+// TIPOS PARA EL MÓDULO FICHA DE TRAYECTORIA EDUCATIVA (ANEXO N.° 3)
+// =========================================================================
+
+export interface TrayectoriaInstConfig {
+  dre: string;
+  ugel: string;
+  ie: string;
+  codigo_modular: string;
+  distrito: string;
+  provincia: string;
+  region: string;
+  denominacion: string;
+  incluir_norma: boolean;
+  eib: boolean;
+  lengua: string;
+  forma_eib: string;
+  docente: string;
+  docente_dni: string;
+  director: string;
+  logo: string;
+  firma_receptor: boolean;
+  grado_def: string;
+  rol: "tutor" | "ef_primaria" | "area_secundaria";
+  rol_area: string;
+}
+
+export interface TrayectoriaAulaConfig {
+  docenteDni: string;
+  docenteNombre: string;
+  grado: string;
+  seccion: string;
+  instConfig: TrayectoriaInstConfig;
+  updatedAt: string;
+}
+
+export interface FichaTrayectoriaDoc {
+  id: string; // ID único (docenteDni_studentId)
+  studentId: string; // ID interno de la ficha en el motor Anexo N.° 3
+  docenteDni: string; // DNI del docente tutor propietario del aula
+  docenteNombre: string;
+  grado: string;
+  seccion: string;
+  anio: string;
+  nombres: string;
+  porcentajeAvance: number; // 0..100
+  tieneImportadosPendientes: boolean;
+  updatedByRole: "tutor" | "ef_primaria" | "admin";
+  fichaData: Record<string, unknown>; // Objeto nativo completo de la ficha Anexo N.° 3
+  createdAt: string;
+  updatedAt: string;
+}
+
 
 

@@ -32,8 +32,10 @@ export default function SecurityAccessModal({
   if (!isOpen) return null;
 
   const [adminUser, setAdminUser] = useState(securityConfig.adminUsername || "admin");
-  const [adminPass, setAdminPass] = useState(securityConfig.adminPassword || "AIP24009");
+  const [adminPass, setAdminPass] = useState(securityConfig.adminPassword || "");
+  const [docentePin, setDocentePin] = useState(securityConfig.docenteAccessPin || "");
   const [showAdminPass, setShowAdminPass] = useState(false);
+  const [showDocentePin, setShowDocentePin] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
@@ -56,6 +58,7 @@ export default function SecurityAccessModal({
       adminUsername: adminUser.trim(),
       adminPassword: adminPass.trim(),
       institutionalPin: adminPass.trim(),
+      docenteAccessPin: docentePin.trim() || undefined,
       updatedAt: new Date().toISOString()
     };
 
@@ -186,6 +189,45 @@ export default function SecurityAccessModal({
                   {showAdminPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
+            </div>
+
+            {/* Field: Clave de Acceso Docente (Opcional) */}
+            <div className="space-y-1.5 pt-2 border-t border-slate-100">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-slate-500" />
+                  Clave Docente (Opcional)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setShowDocentePin(!showDocentePin)}
+                  className="text-[11px] text-slate-500 hover:text-slate-800 cursor-pointer"
+                >
+                  {showDocentePin ? "Ocultar" : "Mostrar"}
+                </button>
+              </div>
+              <div className="relative">
+                <input
+                  type={showDocentePin ? "text" : "password"}
+                  value={docentePin}
+                  onChange={(e) => setDocentePin(e.target.value)}
+                  placeholder="Clave institucional compartida para docentes"
+                  className="w-full pl-9 pr-10 py-2.5 rounded-xl bg-slate-50 border border-slate-300 font-mono font-bold text-sm text-slate-900 focus:outline-hidden focus:border-red-500 focus:bg-white transition-all"
+                />
+                <div className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400">
+                  <Key className="w-4 h-4" />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowDocentePin(!showDocentePin)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer p-0.5"
+                >
+                  {showDocentePin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                Los docentes ingresan con su DNI de 8 dígitos más su número de celular registrado o esta clave docente separada de la contraseña de Administrador.
+              </p>
             </div>
 
           </div>

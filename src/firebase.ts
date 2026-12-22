@@ -7,9 +7,9 @@ import {
   onAuthStateChanged,
   User as FirebaseUser
 } from 'firebase/auth';
-import { getFirestore, doc, getDoc, setDoc, deleteDoc, getDocs, collection, onSnapshot, getDocFromServer } from 'firebase/firestore';
+import { getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, getDocs, collection, onSnapshot, getDocFromServer, query, where } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
-import { Docente, RegistroAip, RegistroBiblioteca, LibroStock, FechaEspecial, AuthUser, SecurityConfig } from './types';
+import { Docente, RegistroAip, RegistroBiblioteca, LibroStock, FechaEspecial, AuthUser, SecurityConfig, FichaTrayectoriaDoc, TrayectoriaAulaConfig } from './types';
 import { INITIAL_LIBROS_STOCK } from './initialLibrosStock';
 export { INITIAL_LIBROS_STOCK };
 
@@ -657,9 +657,199 @@ export function evaluateSingleAccessLogin(
 
   return {
     success: false,
-    errorMessage: "Acceso Denegado: Usuario o contraseña incorrectos. Usuario predeterminado: admin | Clave: AIP24009"
+    errorMessage: "Acceso Denegado: Usuario o contraseña incorrectos."
   };
 }
+
+// =============================================================
+// Acceso Docente por DNI (verificado con Padrón Institucional)
+// =============================================================
+export function evaluateDocenteLogin(
+  dniInput: string,
+  accessKeyInput: string,
+  docentesList: Docente[],
+  securityConfig: SecurityConfig
+): { success: boolean; authUser?: AuthUser; errorMessage?: string } {
+  const cleanDni = (dniInput || "").replace(/\D/g, "").trim();
+  const cleanKey = (accessKeyInput || "").trim();
+
+  if (cleanDni.length !== 8 || !cleanKey) {
+    return {
+      success: false,
+      errorMessage: "Ingrese su DNI de 8 dígitos y su clave de acceso docente."
+    };
+  }
+
+  const matchedDocente = docentesList.find((d) => (d.dni || "").trim() === cleanDni);
+  if (!matchedDocente) {
+    return {
+      success: false,
+      errorMessage: "Acceso Denegado: El DNI ingresado no figura en el padrón docente institucional."
+    };
+  }
+
+  const cleanCelular = (matchedDocente.celular || "").replace(/\D/g, "").trim();
+  const cleanKeyDigits = cleanKey.replace(/\D/g, "");
+  const configuredDocentePin = (securityConfig.docenteAccessPin || "").trim();
+  const fallbackPin = (securityConfig.institutionalPin || DEFAULT_INSTITUTIONAL_PIN).trim();
+
+  const matchesDocentePin = configuredDocentePin
+    ? cleanKey.toLowerCase() === configuredDocentePin.toLowerCase()
+    : cleanKey.toLowerCase() === fallbackPin.toLowerCase();
+  const matchesCelular = cleanCelular.length >= 6 && cleanKeyDigits === cleanCelular;
+
+  if (!matchesDocentePin && !matchesCelular) {
+    return {
+      success: false,
+      errorMessage: "Acceso Denegado: DNI o clave de verificación incorrectos."
+    };
+  }
+
+  return {
+    success: true,
+    authUser: {
+      uid: `docente_${matchedDocente.dni}`,
+      email: matchedDocente.correo || null,
+      displayName: matchedDocente.apellidosNombres,
+      photoURL: null,
+      role: "docente",
+      dni: matchedDocente.dni,
+      cargo: `Docente (${matchedDocente.grado} "${matchedDocente.seccion}")`,
+      especialidad: matchedDocente.especialidad,
+      grado: matchedDocente.grado,
+      seccion: matchedDocente.seccion,
+      authMethod: "institutional_cred",
+      loginAt: new Date().toISOString()
+    }
+  };
+}
+
+// =============================================================
+// Módulo Ficha de Trayectoria Educativa (Anexo N.° 3)
+// =============================================================
+const FICHAS_TRAYECTORIA_COLL = 'fichas_trayectoria';
+const TRAYECTORIA_AULAS_COLL = 'trayectoria_aulas';
+
+export function subscribeAllFichasTrayectoria(
+  onUpdate: (fichas: FichaTrayectoriaDoc[]) => void,
+  onError?: (error: Error) => void
+) {
+  return onSnapshot(
+    collection(db, FICHAS_TRAYECTORIA_COLL),
+    (snapshot) => {
+      const list: FichaTrayectoriaDoc[] = [];
+      snapshot.forEach((docSnap) => {
+        list.push(docSnap.data() as FichaTrayectoriaDoc);
+      });
+      list.sort((a, b) => (a.nombres || "").localeCompare(b.nombres || "", "es"));
+      onUpdate(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, FICHAS_TRAYECTORIA_COLL);
+      if (onError) onError(error instanceof Error ? error : new Error(String(error)));
+    }
+  );
+}
+
+export function subscribeFichasTrayectoriaByDocente(
+  docenteDni: string,
+  onUpdate: (fichas: FichaTrayectoriaDoc[]) => void,
+  onError?: (error: Error) => void
+) {
+  const q = query(
+    collection(db, FICHAS_TRAYECTORIA_COLL),
+    where('docenteDni', '==', docenteDni)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: FichaTrayectoriaDoc[] = [];
+      snapshot.forEach((docSnap) => {
+        list.push(docSnap.data() as FichaTrayectoriaDoc);
+      });
+      list.sort((a, b) => (a.nombres || "").localeCompare(b.nombres || "", "es"));
+      onUpdate(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, `${FICHAS_TRAYECTORIA_COLL}?docenteDni=${docenteDni}`);
+      if (onError) onError(error instanceof Error ? error : new Error(String(error)));
+    }
+  );
+}
+
+export async function saveFichaTrayectoriaToFirebase(ficha: FichaTrayectoriaDoc): Promise<void> {
+  const path = `${FICHAS_TRAYECTORIA_COLL}/${ficha.id}`;
+  try {
+    const cleanData = JSON.parse(JSON.stringify(ficha));
+    await setDoc(doc(db, FICHAS_TRAYECTORIA_COLL, ficha.id), cleanData);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function patchFichaTrayectoriaAreaToFirebase(
+  fichaId: string,
+  areaId: string,
+  areaData: Record<string, unknown>,
+  porcentajeAvance: number,
+  updatedAt: string
+): Promise<void> {
+  const path = `${FICHAS_TRAYECTORIA_COLL}/${fichaId}`;
+  try {
+    const cleanArea = JSON.parse(JSON.stringify(areaData));
+    await updateDoc(doc(db, FICHAS_TRAYECTORIA_COLL, fichaId), {
+      [`fichaData.areas.${areaId}`]: cleanArea,
+      'fichaData.actualizado': Date.now(),
+      porcentajeAvance,
+      updatedByRole: 'ef_primaria',
+      updatedAt
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteFichaTrayectoriaFromFirebase(fichaId: string): Promise<void> {
+  const path = `${FICHAS_TRAYECTORIA_COLL}/${fichaId}`;
+  try {
+    await deleteDoc(doc(db, FICHAS_TRAYECTORIA_COLL, fichaId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeTrayectoriaAula(
+  docenteDni: string,
+  onUpdate: (aula: TrayectoriaAulaConfig | null) => void,
+  onError?: (error: Error) => void
+) {
+  const path = `${TRAYECTORIA_AULAS_COLL}/${docenteDni}`;
+  return onSnapshot(
+    doc(db, TRAYECTORIA_AULAS_COLL, docenteDni),
+    (snapshot) => {
+      if (snapshot.exists()) {
+        onUpdate(snapshot.data() as TrayectoriaAulaConfig);
+      } else {
+        onUpdate(null);
+      }
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, path);
+      if (onError) onError(error instanceof Error ? error : new Error(String(error)));
+    }
+  );
+}
+
+export async function saveTrayectoriaAulaToFirebase(aula: TrayectoriaAulaConfig): Promise<void> {
+  const path = `${TRAYECTORIA_AULAS_COLL}/${aula.docenteDni}`;
+  try {
+    const cleanData = JSON.parse(JSON.stringify(aula));
+    await setDoc(doc(db, TRAYECTORIA_AULAS_COLL, aula.docenteDni), cleanData);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 
 
 

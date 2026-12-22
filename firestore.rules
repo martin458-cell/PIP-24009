@@ -99,5 +99,76 @@ service cloud.firestore {
       allow update: if true;
       allow delete: if true;
     }
+
+    function isValidTrayectoriaId(id) {
+      return id is string && id.size() >= 6 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidFichaTrayectoria(data) {
+      return data.keys().hasAll([
+          'id', 'studentId', 'docenteDni', 'docenteNombre', 'grado', 'seccion',
+          'anio', 'nombres', 'porcentajeAvance', 'tieneImportadosPendientes',
+          'updatedByRole', 'fichaData', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'studentId', 'docenteDni', 'docenteNombre', 'grado', 'seccion',
+          'anio', 'nombres', 'porcentajeAvance', 'tieneImportadosPendientes',
+          'updatedByRole', 'fichaData', 'createdAt', 'updatedAt'
+        ])
+        && isValidTrayectoriaId(data.id)
+        && data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 80
+        && isValidDni(data.docenteDni)
+        && data.docenteNombre is string && data.docenteNombre.size() >= 2 && data.docenteNombre.size() <= 140
+        && data.grado is string && data.grado.size() <= 60
+        && data.seccion is string && data.seccion.size() <= 40
+        && data.anio is string && data.anio.size() <= 10
+        && data.nombres is string && data.nombres.size() <= 160
+        && (data.porcentajeAvance is int || data.porcentajeAvance is float)
+        && data.porcentajeAvance >= 0 && data.porcentajeAvance <= 100
+        && data.tieneImportadosPendientes is bool
+        && data.updatedByRole is string
+        && (data.updatedByRole == 'tutor' || data.updatedByRole == 'ef_primaria' || data.updatedByRole == 'admin')
+        && data.fichaData is map
+        && data.createdAt is string && data.createdAt.size() <= 40
+        && data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidTrayectoriaAula(data) {
+      return data.keys().hasAll(['docenteDni', 'docenteNombre', 'grado', 'seccion', 'instConfig', 'updatedAt'])
+        && data.keys().hasOnly(['docenteDni', 'docenteNombre', 'grado', 'seccion', 'instConfig', 'updatedAt'])
+        && isValidDni(data.docenteDni)
+        && data.docenteNombre is string && data.docenteNombre.size() >= 2 && data.docenteNombre.size() <= 140
+        && data.grado is string && data.grado.size() <= 60
+        && data.seccion is string && data.seccion.size() <= 40
+        && data.instConfig is map
+        && data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    match /fichas_trayectoria/{fichaId} {
+      allow read: if true;
+      allow create: if isValidTrayectoriaId(fichaId)
+        && fichaId == incoming().id
+        && isValidFichaTrayectoria(incoming())
+        && exists(/databases/$(database)/documents/docentes/$(incoming().docenteDni));
+      allow update: if isValidTrayectoriaId(fichaId)
+        && fichaId == incoming().id
+        && isValidFichaTrayectoria(incoming())
+        && incoming().docenteDni == resource.data.docenteDni
+        && incoming().id == resource.data.id;
+      allow delete: if isValidTrayectoriaId(fichaId);
+    }
+
+    match /trayectoria_aulas/{docenteDni} {
+      allow read: if true;
+      allow create: if isValidDni(docenteDni)
+        && docenteDni == incoming().docenteDni
+        && isValidTrayectoriaAula(incoming())
+        && exists(/databases/$(database)/documents/docentes/$(docenteDni));
+      allow update: if isValidDni(docenteDni)
+        && docenteDni == incoming().docenteDni
+        && isValidTrayectoriaAula(incoming())
+        && incoming().docenteDni == resource.data.docenteDni;
+      allow delete: if isValidDni(docenteDni);
+    }
   }
 }

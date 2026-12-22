@@ -97,22 +97,30 @@ export default function TopNavbar({
             </div>
           </div>
 
-          {/* Center: Global Instant Search Trigger */}
-          <div className="hidden md:flex flex-1 max-w-xs lg:max-w-sm mx-2">
-            <button
-              type="button"
-              onClick={onOpenGlobalSearch}
-              className="w-full flex items-center justify-between px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-150 border border-slate-200/80 text-xs text-slate-500 transition-all cursor-pointer group shadow-inner"
-            >
-              <div className="flex items-center gap-2">
-                <Search className="w-4 h-4 text-slate-400 group-hover:text-[#D92323] transition-colors" />
-                <span className="font-medium text-slate-600 truncate">Buscar docente, DNI...</span>
-              </div>
-              <kbd className="hidden lg:inline-flex items-center gap-0.5 text-[10px] font-mono px-1.5 py-0.5 rounded bg-white border border-slate-300 text-slate-500 shadow-xs">
-                Ctrl+K
-              </kbd>
-            </button>
-          </div>
+          {/* Center: Global Instant Search Trigger (Admin / Directivo) */}
+          {currentUser?.role !== "docente" ? (
+            <div className="hidden md:flex flex-1 max-w-xs lg:max-w-sm mx-2">
+              <button
+                type="button"
+                onClick={onOpenGlobalSearch}
+                className="w-full flex items-center justify-between px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-150 border border-slate-200/80 text-xs text-slate-500 transition-all cursor-pointer group shadow-inner"
+              >
+                <div className="flex items-center gap-2">
+                  <Search className="w-4 h-4 text-slate-400 group-hover:text-[#D92323] transition-colors" />
+                  <span className="font-medium text-slate-600 truncate">Buscar docente, DNI...</span>
+                </div>
+                <kbd className="hidden lg:inline-flex items-center gap-0.5 text-[10px] font-mono px-1.5 py-0.5 rounded bg-white border border-slate-300 text-slate-500 shadow-xs">
+                  Ctrl+K
+                </kbd>
+              </button>
+            </div>
+          ) : (
+            <div className="hidden md:flex flex-1 justify-center">
+              <span className="text-xs font-bold text-slate-500 truncate">
+                {activeModuleName}
+              </span>
+            </div>
+          )}
 
           {/* Right: Live Clock, User Profile, Security & Logout */}
           <div className="flex items-center gap-2">
@@ -128,16 +136,18 @@ export default function TopNavbar({
               </span>
             </div>
 
-            {/* Security Config Button */}
-            <button
-              type="button"
-              onClick={onOpenSecurityModal}
-              className="p-2 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 border border-slate-200 transition-all cursor-pointer relative group"
-              title="Control de Seguridad y Acceso Institucional"
-            >
-              <ShieldCheck className="w-4 h-4 text-emerald-600" />
-              <span className="sr-only">Seguridad</span>
-            </button>
+            {/* Security Config Button (Admin / Directivo only) */}
+            {currentUser?.role !== "docente" && (
+              <button
+                type="button"
+                onClick={onOpenSecurityModal}
+                className="p-2 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 border border-slate-200 transition-all cursor-pointer relative group"
+                title="Control de Seguridad y Acceso Institucional"
+              >
+                <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                <span className="sr-only">Seguridad</span>
+              </button>
+            )}
 
             {/* Authenticated User Badge */}
             {currentUser && (

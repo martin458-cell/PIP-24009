@@ -345,6 +345,118 @@
         }
       },
       "required": ["id", "codigo", "titulo", "autor", "categoria", "cantidadTotal", "cantidadDisponible", "ubicacion", "estadoFisico", "createdAt"]
+    },
+    "FichaTrayectoria": {
+      "title": "FichaTrayectoria",
+      "description": "Ficha de Trayectoria Educativa del Estudiante (Anexo N.° 3 - MINEDU) vinculada al docente tutor de aula",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Identificador único del documento en Firestore",
+          "maxLength": 128
+        },
+        "studentId": {
+          "type": "string",
+          "description": "Identificador interno de la ficha del estudiante",
+          "maxLength": 80
+        },
+        "docenteDni": {
+          "type": "string",
+          "description": "DNI de 8 dígitos del docente tutor propietario del aula",
+          "pattern": "^[0-9]{8}$"
+        },
+        "docenteNombre": {
+          "type": "string",
+          "description": "Nombre del docente tutor",
+          "maxLength": 140
+        },
+        "grado": {
+          "type": "string",
+          "description": "Grado cursado del aula",
+          "maxLength": 60
+        },
+        "seccion": {
+          "type": "string",
+          "description": "Sección asignada",
+          "maxLength": 40
+        },
+        "anio": {
+          "type": "string",
+          "description": "Año escolar informado",
+          "maxLength": 10
+        },
+        "nombres": {
+          "type": "string",
+          "description": "Apellidos y nombres del estudiante",
+          "maxLength": 160
+        },
+        "porcentajeAvance": {
+          "type": "number",
+          "description": "Porcentaje de completitud de la ficha (0 a 100)"
+        },
+        "tieneImportadosPendientes": {
+          "type": "boolean",
+          "description": "Indica si existen campos importados desde PDF SIAGIE pendientes de revisión"
+        },
+        "updatedByRole": {
+          "type": "string",
+          "description": "Rol que realizó la última edición",
+          "enum": ["tutor", "ef_primaria", "admin"]
+        },
+        "fichaData": {
+          "type": "object",
+          "description": "Estructura completa de secciones I a VIII, áreas curriculares y datos de apoyo de la ficha Anexo N.° 3"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Fecha ISO de creación",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Fecha ISO de última actualización",
+          "maxLength": 40
+        }
+      },
+      "required": ["id", "studentId", "docenteDni", "docenteNombre", "grado", "seccion", "anio", "nombres", "porcentajeAvance", "tieneImportadosPendientes", "updatedByRole", "fichaData", "createdAt", "updatedAt"]
+    },
+    "TrayectoriaAula": {
+      "title": "TrayectoriaAula",
+      "description": "Configuración institucional y de membrete del Anexo N.° 3 por docente",
+      "type": "object",
+      "properties": {
+        "docenteDni": {
+          "type": "string",
+          "description": "DNI de 8 dígitos del docente",
+          "pattern": "^[0-9]{8}$"
+        },
+        "docenteNombre": {
+          "type": "string",
+          "description": "Nombre del docente",
+          "maxLength": 140
+        },
+        "grado": {
+          "type": "string",
+          "description": "Grado asignado",
+          "maxLength": 60
+        },
+        "seccion": {
+          "type": "string",
+          "description": "Sección asignada",
+          "maxLength": 40
+        },
+        "instConfig": {
+          "type": "object",
+          "description": "Datos de membrete, EIB y firmas del aula para exportación A4"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Fecha ISO de última modificación",
+          "maxLength": 40
+        }
+      },
+      "required": ["docenteDni", "docenteNombre", "grado", "seccion", "instConfig", "updatedAt"]
     }
   },
   "firestore": {
@@ -371,6 +483,14 @@
     "configuracion_sistema/{configId}": {
       "schema": "ConfiguracionSeguridad",
       "description": "Parámetros institucionales de seguridad y control de acceso AIP"
+    },
+    "fichas_trayectoria/{fichaId}": {
+      "schema": "FichaTrayectoria",
+      "description": "Fichas de Trayectoria Educativa (Anexo N.° 3) de estudiantes, organizadas por docente tutor"
+    },
+    "trayectoria_aulas/{docenteDni}": {
+      "schema": "TrayectoriaAula",
+      "description": "Configuración de membrete institucional, EIB y firmas por aula/docente"
     }
   }
 }

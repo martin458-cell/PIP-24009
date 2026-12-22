@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { Docente, RegistroAip, RegistroBiblioteca, LibroStock, SystemModule, DEFAULT_MODULES, ActiveTabType, FechaEspecial, AuthUser, SecurityConfig } from "./types";
+import { Docente, RegistroAip, RegistroBiblioteca, LibroStock, SystemModule, DEFAULT_MODULES, ActiveTabType, FechaEspecial, AuthUser, SecurityConfig, FichaTrayectoriaDoc } from "./types";
 import { INITIAL_DOCENTES } from "./initialData";
 import { INITIAL_FECHAS_ESPECIALES } from "./initialSpecialDates";
 import { 
@@ -26,7 +26,9 @@ import {
   signOutFirebase,
   onAuthStateChanged,
   auth,
-  evaluateGoogleAuthorization
+  evaluateGoogleAuthorization,
+  subscribeAllFichasTrayectoria,
+  subscribeFichasTrayectoriaByDocente
 } from "./firebase";
 import TopNavbar from "./components/TopNavbar";
 import Sidebar from "./components/Sidebar";
@@ -45,6 +47,7 @@ import AipPdfReportModal from "./components/AipPdfReportModal";
 import MonthlyReportModule from "./components/MonthlyReportModule";
 import SpecialDatesCalendar from "./components/SpecialDatesCalendar";
 import BibliotecaModule from "./components/BibliotecaModule";
+import TrayectoriaModule from "./components/TrayectoriaModule";
 import LoginScreen from "./components/LoginScreen";
 import SecurityAccessModal from "./components/SecurityAccessModal";
 import { SCHOOL_LOGO_PATH } from "./assets/schoolLogo";
@@ -75,12 +78,22 @@ import {
   Calendar,
   Activity,
   Award,
-  FileSpreadsheet
+  FileSpreadsheet,
+  GraduationCap
 } from "lucide-react";
 
 export default function App() {
   // Navigation State
-  const [activeTab, setActiveTab] = useState<ActiveTabType>("dashboard");
+  const [activeTab, setActiveTab] = useState<ActiveTabType>(() => {
+    try {
+      const saved = localStorage.getItem("iepm_auth_user");
+      if (saved) {
+        const parsed = JSON.parse(saved) as AuthUser;
+        if (parsed?.role === "docente") return "trayectoria";
+      }
+    } catch (e) {}
+    return "dashboard";
+  });
   const [docenteSubTab, setDocenteSubTab] = useState<"directorio" | "registro" | "excel">("directorio");
   const [aipSubTab, setAipSubTab] = useState<"historial" | "registro">("historial");
 
@@ -105,6 +118,9 @@ export default function App() {
   const [bibliotecaRegistros, setBibliotecaRegistros] = useState<RegistroBiblioteca[]>([]);
   const [librosStock, setLibrosStock] = useState<LibroStock[]>(INITIAL_LIBROS_STOCK);
   const [fechasEspeciales, setFechasEspeciales] = useState<FechaEspecial[]>([]);
+  const [fichasTrayectoria, setFichasTrayectoria] = useState<FichaTrayectoriaDoc[]>([]);
+  const [fichasTrayectoriaLoaded, setFichasTrayectoriaLoaded] = useState(false);
+  const [fichasTrayectoriaError, setFichasTrayectoriaError] = useState<string | null>(null);
   
   // View/Edit Modal States
   const [selectedDocenteForFicha, setSelectedDocenteForFicha] = useState<Docente | null>(null);
@@ -268,6 +284,51 @@ export default function App() {
       unsubscribeFechas();
     };
   }, []);
+
+  // Subscribe to Fichas de Trayectoria Educativa (scoped by teacher DNI or all for Admin/Ed. Física)
+  useEffect(() => {
+    if (!currentUser) {
+      setFichasTrayectoria([]);
+      setFichasTrayectoriaLoaded(false);
+      setFichasTrayectoriaError(null);
+      return;
+    }
+
+    setFichasTrayectoriaLoaded(false);
+    setFichasTrayectoriaError(null);
+
+    const isEfDocente =
+      currentUser.role === "docente" &&
+      /educaci[oó]n\s*f[ií]sica/i.test(currentUser.especialidad || "");
+
+    const unsubscribeTrayectoria =
+      currentUser.role === "docente" && currentUser.dni && !isEfDocente
+        ? subscribeFichasTrayectoriaByDocente(
+            currentUser.dni,
+            (list) => {
+              setFichasTrayectoria(list);
+              setFichasTrayectoriaLoaded(true);
+            },
+            (err) => {
+              setFichasTrayectoriaError(err.message);
+              setFichasTrayectoriaLoaded(true);
+            }
+          )
+        : subscribeAllFichasTrayectoria(
+            (list) => {
+              setFichasTrayectoria(list);
+              setFichasTrayectoriaLoaded(true);
+            },
+            (err) => {
+              setFichasTrayectoriaError(err.message);
+              setFichasTrayectoriaLoaded(true);
+            }
+          );
+
+    return () => {
+      unsubscribeTrayectoria();
+    };
+  }, [currentUser?.uid, currentUser?.role, currentUser?.dni, currentUser?.especialidad]);
 
   // Lock body scroll on small screens when mobile sidebar drawer is open
   useEffect(() => {
@@ -469,10 +530,11 @@ export default function App() {
   // Authentication Handlers
   const handleLoginSuccess = (user: AuthUser) => {
     setCurrentUser(user);
+    setActiveTab(user.role === "docente" ? "trayectoria" : "dashboard");
     try {
       localStorage.setItem("iepm_auth_user", JSON.stringify(user));
     } catch (e) {}
-    showToast(`Bienvenido(a) al sistema AIP, ${user.displayName}. Acceso autorizado.`, "success");
+    showToast(`Bienvenido(a) al sistema, ${user.displayName}. Acceso autorizado.`, "success");
   };
 
   const handleLogout = async () => {
@@ -499,8 +561,17 @@ export default function App() {
     );
   }
 
+  const isDocenteRole = currentUser.role === "docente";
+  const docenteAllowedTabs: ActiveTabType[] = ["trayectoria", "aip", "biblioteca", "calendario"];
+  const visibleModules = isDocenteRole
+    ? modules.filter((m) => docenteAllowedTabs.includes(m.routeTab))
+    : modules;
+  const effectiveActiveTab: ActiveTabType =
+    isDocenteRole && !docenteAllowedTabs.includes(activeTab) ? "trayectoria" : activeTab;
+
   // Current module meta
-  const currentModule = modules.find((m) => m.routeTab === activeTab) || modules[0];
+  const currentModule =
+    visibleModules.find((m) => m.routeTab === effectiveActiveTab) || visibleModules[0] || modules[0];
 
   return (
     <div className="min-h-screen bg-slate-100/70 text-slate-900 flex flex-col font-sans relative">
@@ -572,7 +643,7 @@ export default function App() {
         <Sidebar
           isOpen={isSidebarOpen}
           onCloseMobile={() => setIsSidebarOpen(false)}
-          activeTab={activeTab}
+          activeTab={effectiveActiveTab}
           onChangeTab={(tab) => {
             setActiveTab(tab);
             window.scrollTo({ top: 0, behavior: "smooth" });
@@ -584,7 +655,8 @@ export default function App() {
           totalDocentes={docentes.length}
           totalAip={registros.length}
           totalBiblioteca={bibliotecaRegistros.length}
-          modules={modules}
+          totalTrayectoria={fichasTrayectoria.length}
+          modules={visibleModules}
           currentUser={currentUser}
           onLogout={handleLogout}
           onOpenSecurityModal={() => setIsSecurityModalOpen(true)}
@@ -609,7 +681,7 @@ export default function App() {
             <div className="flex items-center gap-2 text-xs font-bold text-slate-600 flex-wrap">
               <button
                 type="button"
-                onClick={() => setActiveTab("dashboard")}
+                onClick={() => setActiveTab(isDocenteRole ? "trayectoria" : "dashboard")}
                 className="flex items-center gap-1.5 hover:text-[#D92323] transition-colors cursor-pointer"
               >
                 <Home className="w-3.5 h-3.5 text-slate-400" />
@@ -619,7 +691,15 @@ export default function App() {
               <span className="text-[#0B1E36] font-extrabold uppercase font-mono tracking-wider">
                 {currentModule.name}
               </span>
-              {activeTab === "docentes" && (
+              {effectiveActiveTab === "trayectoria" && (
+                <>
+                  <ChevronRight className="w-3 h-3 text-slate-300" />
+                  <span className="text-indigo-700 font-medium">
+                    Anexo N.° 3 — Norma Técnica 2027
+                  </span>
+                </>
+              )}
+              {effectiveActiveTab === "docentes" && (
                 <>
                   <ChevronRight className="w-3 h-3 text-slate-300" />
                   <span className="text-[#D92323] font-medium capitalize">
@@ -627,7 +707,7 @@ export default function App() {
                   </span>
                 </>
               )}
-              {activeTab === "aip" && (
+              {effectiveActiveTab === "aip" && (
                 <>
                   <ChevronRight className="w-3 h-3 text-slate-300" />
                   <span className="text-[#D92323] font-medium capitalize">
@@ -635,7 +715,7 @@ export default function App() {
                   </span>
                 </>
               )}
-              {activeTab === "biblioteca" && (
+              {effectiveActiveTab === "biblioteca" && (
                 <>
                   <ChevronRight className="w-3 h-3 text-slate-300" />
                   <span className="text-emerald-700 font-medium capitalize">
@@ -647,7 +727,18 @@ export default function App() {
 
             {/* Quick Actions Shortcuts */}
             <div className="flex items-center gap-2 flex-wrap">
-              {activeTab !== "aip" && (
+              {effectiveActiveTab !== "trayectoria" && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("trayectoria")}
+                  className="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 shadow-2xs"
+                >
+                  <GraduationCap className="w-3.5 h-3.5" />
+                  <span>Ficha Trayectoria</span>
+                </button>
+              )}
+
+              {effectiveActiveTab !== "aip" && (
                 <button
                   type="button"
                   onClick={() => {
@@ -662,7 +753,7 @@ export default function App() {
                 </button>
               )}
 
-              {activeTab !== "biblioteca" && (
+              {effectiveActiveTab !== "biblioteca" && (
                 <button
                   type="button"
                   onClick={() => {
@@ -675,7 +766,7 @@ export default function App() {
                 </button>
               )}
 
-              {activeTab !== "docentes" && (
+              {!isDocenteRole && effectiveActiveTab !== "docentes" && (
                 <button
                   type="button"
                   onClick={() => {
@@ -690,21 +781,37 @@ export default function App() {
                 </button>
               )}
 
-              <button
-                type="button"
-                onClick={() => setIsPdfModalOpen(true)}
-                className="px-3 py-1.5 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 shadow-2xs"
-              >
-                <FileText className="w-3.5 h-3.5" />
-                <span>PDF Anexo 1</span>
-              </button>
+              {!isDocenteRole && (
+                <button
+                  type="button"
+                  onClick={() => setIsPdfModalOpen(true)}
+                  className="px-3 py-1.5 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 shadow-2xs"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>PDF Anexo 1</span>
+                </button>
+              )}
             </div>
           </div>
 
           {/* ========================================================================= */}
+          {/* MÓDULO: FICHA DE TRAYECTORIA EDUCATIVA (ANEXO N.° 3 — MINEDU 2027)       */}
+          {/* ========================================================================= */}
+          {effectiveActiveTab === "trayectoria" && (
+            <TrayectoriaModule
+              docentes={docentes}
+              fichas={fichasTrayectoria}
+              fichasLoaded={fichasTrayectoriaLoaded}
+              fichasError={fichasTrayectoriaError}
+              currentUser={currentUser}
+              onNotify={showToast}
+            />
+          )}
+
+          {/* ========================================================================= */}
           {/* MÓDULO 1: DASHBOARD / TABLERO CENTRAL                                    */}
           {/* ========================================================================= */}
-          {activeTab === "dashboard" && (
+          {effectiveActiveTab === "dashboard" && (
             <div className="space-y-6 animate-fadeIn">
               
               {/* Executive Welcome Hero */}
@@ -773,6 +880,39 @@ export default function App() {
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {/* Module 0: Ficha de Trayectoria Educativa (Anexo N.° 3) */}
+                  <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm hover:border-indigo-500/60 transition-all flex flex-col justify-between group">
+                    <div>
+                      <div className="flex items-center justify-between mb-3">
+                        <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center font-bold">
+                          <GraduationCap className="w-5 h-5" />
+                        </div>
+                        <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-100 tabular-nums">
+                          {fichasTrayectoria.length} Fichas
+                        </span>
+                      </div>
+                      <h4 className="text-sm font-black text-slate-900 group-hover:text-indigo-700 transition-colors">
+                        Ficha de Trayectoria (Anexo 3)
+                      </h4>
+                      <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
+                        Espacio individual por docente en Firebase con importador SIAGIE, asistente CNEB y exportación oficial MINEDU 2027.
+                      </p>
+                    </div>
+
+                    <div className="pt-4 mt-4 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab("trayectoria");
+                          window.scrollTo({ top: 0, behavior: "smooth" });
+                        }}
+                        className="w-full py-2 px-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-700 text-indigo-800 hover:text-white text-xs font-bold transition-all cursor-pointer text-center"
+                      >
+                        Abrir Panel de Trayectoria
+                      </button>
+                    </div>
+                  </div>
+
                   {/* Module 1: AIP */}
                   <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm hover:border-[#D92323]/60 transition-all flex flex-col justify-between group">
                     <div>
@@ -1076,7 +1216,7 @@ export default function App() {
           {/* ========================================================================= */}
           {/* MÓDULO 2: CONTROL DE DOCENTES                                             */}
           {/* ========================================================================= */}
-          {activeTab === "docentes" && (
+          {effectiveActiveTab === "docentes" && (
             <div className="space-y-6 animate-fadeIn">
               
               {/* Sector Header with Sub-tabs */}
@@ -1240,7 +1380,7 @@ export default function App() {
           {/* ========================================================================= */}
           {/* MÓDULO 3: CONTROL AULA DE INNOVACIÓN (AIP)                               */}
           {/* ========================================================================= */}
-          {activeTab === "aip" && (
+          {effectiveActiveTab === "aip" && (
             <div className="space-y-6 animate-fadeIn">
               
               {/* Sector Header with Sub-tabs */}
@@ -1383,7 +1523,7 @@ export default function App() {
           {/* ========================================================================= */}
           {/* MÓDULO: BIBLIOTECA ESCOLAR Y TABLETAS                                      */}
           {/* ========================================================================= */}
-          {activeTab === "biblioteca" && (
+          {effectiveActiveTab === "biblioteca" && (
             <BibliotecaModule
               registros={bibliotecaRegistros}
               docentesList={docentes}
@@ -1398,7 +1538,7 @@ export default function App() {
           {/* ========================================================================= */}
           {/* MÓDULO 4: CALENDARIO DE FECHAS ESPECIALES & JUSTIFICACIÓN AIP             */}
           {/* ========================================================================= */}
-          {activeTab === "calendario" && (
+          {effectiveActiveTab === "calendario" && (
             <SpecialDatesCalendar
               fechasEspeciales={fechasEspeciales}
               onAddFecha={handleSaveFechaEspecial}
@@ -1412,7 +1552,7 @@ export default function App() {
           {/* ========================================================================= */}
           {/* MÓDULO 5: ELABORACIÓN DE INFORME MENSUAL DE ACTIVIDADES (WORD DOCX)       */}
           {/* ========================================================================= */}
-          {activeTab === "informe-mensual" && (
+          {effectiveActiveTab === "informe-mensual" && (
             <MonthlyReportModule
               registros={registros}
               docentes={docentes}
@@ -1428,7 +1568,7 @@ export default function App() {
           {/* ========================================================================= */}
           {/* MÓDULO 6: CENTRO DE REPORTES & PDF OFICIAL                               */}
           {/* ========================================================================= */}
-          {activeTab === "reportes" && (
+          {effectiveActiveTab === "reportes" && (
             <ReportsCenter 
               registros={registros} 
               docentes={docentes}
@@ -1442,7 +1582,7 @@ export default function App() {
           {/* ========================================================================= */}
           {/* MÓDULO 6: MÉTRICAS & MONITOREO INSTITUCIONAL                             */}
           {/* ========================================================================= */}
-          {activeTab === "metricas" && (
+          {effectiveActiveTab === "metricas" && (
             <InstitutionalMetrics docentes={docentes} registros={registros} />
           )}
 
