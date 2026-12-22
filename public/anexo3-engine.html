@@ -551,7 +551,7 @@
         <svg class="animate-spin h-4 w-4 text-indigo-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path></svg>
         <span id="pdf-loading-text">Extrayendo datos...</span>
       </div>
-      <p class="text-[11px] text-slate-500">La lectura automática extrae los datos de identificación del estudiante y, en la <b>Sección IV (Estudiante y aprendizaje)</b>, importa tal cual las calificaciones y conclusiones descriptivas del informe SIAGIE (Inicial, Primaria y Secundaria). El resto de secciones no se toca y los datos ya escritos a mano no se borran.</p>
+      <p class="text-[11px] text-slate-500">La lectura automática extrae los datos de identificación del estudiante y, en la <b>Sección IV (Estudiante y aprendizaje)</b>, importa tal cual las áreas y sus calificaciones del informe SIAGIE (Inicial, Primaria y Secundaria), dejando las descripciones en blanco. El resto de secciones no se toca y los datos ya escritos a mano no se borran.</p>
     </div>
     <div class="p-4 border-t border-slate-100 bg-slate-50 flex justify-end gap-3">
       <button onclick="closeModal('pdf-modal')" class="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-xl transition">Cerrar</button>
@@ -2487,8 +2487,8 @@ const AREAS = [
 ];
 // Áreas que pueden quedar vacías sin aviso
 const AREAS_OPCIONALES = ['ingles', 'castellano', 'castellano_ini', 'otras', 'otras_ini', 'otras_sec'];
-// Al importar del SIAGIE se conservan tal cual las calificaciones y conclusiones descriptivas originales;
-// el docente puede luego editar o complementar con el Asistente si lo desea.
+// Al importar del SIAGIE solo se cargan el área y sus calificaciones (por área y por competencia);
+// las conclusiones descriptivas NO se copian y el campo de descripción queda en blanco.
 const NOTAS = ['AD', 'A', 'B', 'C'];
 const FREQ = ['Siempre', 'Ocasionalmente', 'Casi Nunca'];
 
@@ -3898,7 +3898,7 @@ function mergeExtracted(target, ex, fileName) {
     const t = target.areas[id];
     if (!t) return;
     if (a.nota && t.nota !== a.nota) { t.nota = a.nota; mark(`area_nota_${id}`); }
-    if (a.desc && !String(t.desc || '').trim()) { t.desc = a.desc; mark(`area_desc_${id}`); }
+    // Las conclusiones descriptivas del SIAGIE NO se copian: el campo de descripción queda en blanco.
     if (Array.isArray(a.comps)) a.comps.forEach((n, i) => { if (n) t.comps[i] = n; });
   });
   if (!target.adjuntos.includes(fileName)) target.adjuntos.push(fileName);
