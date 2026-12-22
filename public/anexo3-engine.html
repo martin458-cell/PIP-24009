@@ -551,7 +551,7 @@
         <svg class="animate-spin h-4 w-4 text-indigo-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path></svg>
         <span id="pdf-loading-text">Extrayendo datos...</span>
       </div>
-      <p class="text-[11px] text-slate-500">La lectura automática extrae tal cual las calificaciones, conclusiones descriptivas, competencias transversales, asistencia y comentario general del informe SIAGIE (Inicial, Primaria y Secundaria). Los campos llenados se resaltan para que los revises y los datos ya escritos a mano no se borran.</p>
+      <p class="text-[11px] text-slate-500">La lectura automática extrae los datos de identificación del estudiante y, en la <b>Sección IV (Estudiante y aprendizaje)</b>, importa tal cual las calificaciones y conclusiones descriptivas del informe SIAGIE (Inicial, Primaria y Secundaria). El resto de secciones no se toca y los datos ya escritos a mano no se borran.</p>
     </div>
     <div class="p-4 border-t border-slate-100 bg-slate-50 flex justify-end gap-3">
       <button onclick="closeModal('pdf-modal')" class="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-xl transition">Cerrar</button>
@@ -3885,7 +3885,7 @@ function findExistingStudent(ex) {
   if (!n) return null;
   return students.find(s => normName(s.nombres) === n) || null;
 }
-// Fusiona fielmente los datos del SIAGIE sin borrar lo que el docente ya escribió a mano
+// Fusiona fielmente los datos de identificación y la Sección IV (Estudiante y aprendizaje) del SIAGIE sin tocar las demás secciones
 function mergeExtracted(target, ex, fileName) {
   const mark = k => { if (!target.importados.includes(k)) target.importados.push(k); };
   const setIf = (k, v, overwrite) => { if (v && (overwrite || !String(target[k] || '').trim())) { if (target[k] !== v) { target[k] = v; mark(k); } } };
@@ -3901,13 +3901,6 @@ function mergeExtracted(target, ex, fileName) {
     if (a.desc && !String(t.desc || '').trim()) { t.desc = a.desc; mark(`area_desc_${id}`); }
     if (Array.isArray(a.comps)) a.comps.forEach((n, i) => { if (n) t.comps[i] = n; });
   });
-  setIf('asist_reg', ex.asist_reg, false);
-  setIf('asist_reg_desc', ex.asist_reg_desc, false);
-  setIf('asist_punt', ex.asist_punt, false);
-  setIf('asist_punt_desc', ex.asist_punt_desc, false);
-  setIf('asist_just', ex.asist_just, false);
-  setIf('asist_just_desc', ex.asist_just_desc, false);
-  setIf('recomendaciones', ex.recomendaciones, false);
   if (!target.adjuntos.includes(fileName)) target.adjuntos.push(fileName);
   target.actualizado = Date.now();
 }
