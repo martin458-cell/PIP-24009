@@ -4461,8 +4461,10 @@ try {
     }
   }
 
+  let isReadOnlyMode = false;
+
   function flushCloudSync() {
-    if (!cloudActive || isHydrating) return;
+    if (!cloudActive || isHydrating || isReadOnlyMode) return;
 
     if (activeAreaOnlyId) {
       const updates = [];
@@ -4529,7 +4531,7 @@ try {
     if (!cloudActive) {
       return typeof origSaveToStorage === "function" ? origSaveToStorage() : true;
     }
-    if (isHydrating) return true;
+    if (isHydrating || isReadOnlyMode) return true;
     clearTimeout(syncDebounce);
     syncDebounce = setTimeout(flushCloudSync, 350);
     return true;
@@ -4540,7 +4542,7 @@ try {
     if (!cloudActive) {
       return typeof origSaveInst === "function" ? origSaveInst() : true;
     }
-    if (isHydrating) return true;
+    if (isHydrating || isReadOnlyMode) return true;
     sendToPortal("ANEXO3_SYNC_INST", { inst: { ...INST } });
     return true;
   };
@@ -4562,7 +4564,7 @@ try {
   }
 
   window.addEventListener("message", function (event) {
-    if (event.origin !== ALLOWED_ORIGIN) return;
+    if (event.origin !== ALLOWED_ORIGIN || event.source !== window.parent) return;
     const msg = event.data;
     if (!msg || typeof msg !== "object") return;
 
@@ -4572,6 +4574,7 @@ try {
       clearTimeout(syncDebounce);
       const payload = msg.payload || {};
       activeAreaOnlyId = payload.areaOnlyId || null;
+      isReadOnlyMode = Boolean(payload.readOnly);
 
       // Apply institutional & teacher config
       INST = { ...INST_DEFAULT, ...(payload.inst || {}) };
@@ -4588,7 +4591,7 @@ try {
       });
 
       const hadInitialStudents = students.length > 0;
-      if (students.length === 0 && !activeAreaOnlyId) {
+      if (students.length === 0 && !activeAreaOnlyId && !isReadOnlyMode) {
         const blank = getEmptyStudentData();
         blank.grado = INST.grado_def || "";
         students.push(blank);
@@ -4618,7 +4621,12 @@ try {
       applyCloudTweaks(!!activeAreaOnlyId);
 
       isHydrating = false;
-      setCloudStatus("Nube Firebase activa", "ok");
+      setCloudStatus(
+        isReadOnlyMode
+          ? ("Histórico " + (payload.year || "") + " (Solo lectura)")
+          : "Nube Firebase activa",
+        "ok"
+      );
     } else if (msg.type === "ANEXO3_SYNC_ACK") {
       const p = msg.payload || {};
       if (p.ok) {
@@ -4631,6 +4639,7 @@ try {
         }
       }
     } else if (msg.type === "ANEXO3_FORCE_FLUSH") {
+      if (isReadOnlyMode) return;
       clearTimeout(syncDebounce);
       flushCloudSync();
     }

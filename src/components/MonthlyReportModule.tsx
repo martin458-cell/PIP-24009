@@ -20,6 +20,7 @@ import {
 import { doesSpecialDateOverlapMonth } from "../utils/dateRangeUtils";
 import { generateWordDocument } from "../utils/wordGenerator";
 import { SCHOOL_LOGO_PATH } from "../assets/schoolLogo";
+import { getAuthBearerHeaders } from "../firebase";
 import { 
   FileSpreadsheet, 
   Download, 
@@ -56,6 +57,7 @@ interface MonthlyReportModuleProps {
   fechasEspeciales?: FechaEspecial[];
   onOpenPdfReportModal: () => void;
   onNavigateToCalendario?: () => void;
+  defaultYear?: number;
 }
 
 export default function MonthlyReportModule({
@@ -64,9 +66,10 @@ export default function MonthlyReportModule({
   fechasEspeciales = [],
   onOpenPdfReportModal,
   onNavigateToCalendario,
+  defaultYear = 2027,
 }: MonthlyReportModuleProps) {
   const currentMonth = new Date().getMonth();
-  const currentYear = 2026;
+  const currentYear = defaultYear;
 
   const [selectedMonth, setSelectedMonth] = useState<number>(currentMonth);
   const [selectedYear, setSelectedYear] = useState<number>(currentYear);
@@ -112,6 +115,14 @@ export default function MonthlyReportModule({
       return () => clearTimeout(t);
     }
   }, [aiNotification]);
+
+  // Sync with active Gestión Escolar year switcher
+  useEffect(() => {
+    if (defaultYear !== selectedYear) {
+      handleMonthYearChange(selectedMonth, defaultYear);
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [defaultYear]);
 
   // When month or year changes, switch or load draft
   const handleMonthYearChange = (newMonth: number, newYear: number) => {
@@ -435,9 +446,10 @@ export default function MonthlyReportModule({
 
     setGeneratingObjectiveIdx(actIdx);
     try {
+      const headers = await getAuthBearerHeaders();
       const res = await fetch("/api/ai/generate-objectives", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           titulo: act.titulo,
           descripcion: descToUse,
@@ -447,6 +459,9 @@ export default function MonthlyReportModule({
       });
 
       const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || `Error ${res.status}`);
+      }
       if (data.objetivo) {
         handleUpdateActivity(actIdx, { objetivo: data.objetivo });
         setAiNotification({
@@ -459,7 +474,7 @@ export default function MonthlyReportModule({
     } catch (err: any) {
       console.error("Error generating objective:", err);
       setAiNotification({
-        message: "No se pudo conectar con el servicio de IA. Verifique su red o intente nuevamente.",
+        message: err?.message || "No se pudo conectar con el servicio de IA. Verifique su sesión o intente nuevamente.",
         type: "error",
       });
     } finally {
@@ -478,9 +493,10 @@ export default function MonthlyReportModule({
       const descToUse = act.descripcionTexto?.trim() || act.tareas?.map(t => `${t.subtitulo}: ${t.detalle}`).join(". ");
       if (descToUse || act.titulo) {
         try {
+          const headers = await getAuthBearerHeaders();
           const res = await fetch("/api/ai/generate-objectives", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers,
             body: JSON.stringify({
               titulo: act.titulo,
               descripcion: descToUse,
@@ -489,7 +505,7 @@ export default function MonthlyReportModule({
             }),
           });
           const data = await res.json();
-          if (data.objetivo) {
+          if (res.ok && data.objetivo) {
             updatedActs[i] = { ...updatedActs[i], objetivo: data.objetivo };
             count++;
           }
@@ -634,9 +650,10 @@ export default function MonthlyReportModule({
       });
       const resumenRecursos = Array.from(recursosSet).slice(0, 8).join(", ");
 
+      const headers = await getAuthBearerHeaders();
       const res = await fetch("/api/ai/generate-balance", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           actividades: reportData.actividades,
           beneficiariosGlobales: getBeneficiariosLabel(reportData.beneficiariosGlobales),
@@ -662,6 +679,9 @@ export default function MonthlyReportModule({
       });
 
       const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || `Error ${res.status}`);
+      }
       if (data.logros || data.dificultades || data.sugerencias) {
         setReportData((prev) => {
           const next = { ...prev };
@@ -858,9 +878,10 @@ export default function MonthlyReportModule({
               onChange={(e) => handleMonthYearChange(selectedMonth, parseInt(e.target.value, 10))}
               className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-800 outline-none focus:border-blue-500"
             >
-              <option value={2026}>2026</option>
-              <option value={2025}>2025</option>
               <option value={2027}>2027</option>
+              <option value={2026}>2026</option>
+              <option value={2028}>2028</option>
+              <option value={2025}>2025</option>
             </select>
           </div>
 

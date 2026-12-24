@@ -17,7 +17,9 @@ import {
   FileSpreadsheet,
   Sparkles,
   LogOut,
-  GraduationCap
+  GraduationCap,
+  Archive,
+  Lock
 } from "lucide-react";
 import { SystemModule, ActiveTabType, AuthUser } from "../types";
 import { SCHOOL_LOGO_PATH } from "../assets/schoolLogo";
@@ -43,6 +45,9 @@ interface SidebarProps {
   currentUser?: AuthUser | null;
   onLogout?: () => void;
   onOpenSecurityModal?: () => void;
+  selectedYear: number;
+  isReadOnlyYear: boolean;
+  onOpenGestionModal: () => void;
 }
 
 export default function Sidebar({
@@ -65,7 +70,10 @@ export default function Sidebar({
   onOpenPdfReport,
   currentUser,
   onLogout,
-  onOpenSecurityModal
+  onOpenSecurityModal,
+  selectedYear,
+  isReadOnlyYear,
+  onOpenGestionModal
 }: SidebarProps) {
   const isDocenteRole = currentUser?.role === "docente";
 
@@ -133,36 +141,73 @@ export default function Sidebar({
             </div>
           </div>
           <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-mono">
-            v3.2
+            v4.0
           </span>
+        </div>
+
+        {/* Active School Year / Historical Archive Selector */}
+        <div className="px-3 pt-3 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              onOpenGestionModal();
+              if (window.innerWidth < 1024) onCloseMobile();
+            }}
+            className={`w-full flex items-center justify-between px-3 py-2 rounded-xl border text-left transition-all cursor-pointer ${
+              isReadOnlyYear
+                ? "bg-amber-50 hover:bg-amber-100/80 border-amber-300 text-amber-950"
+                : "bg-emerald-50/70 hover:bg-emerald-100/70 border-emerald-200 text-emerald-950"
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {isReadOnlyYear ? (
+                <Archive className="w-4 h-4 text-amber-600 shrink-0" />
+              ) : (
+                <Calendar className="w-4 h-4 text-emerald-600 shrink-0" />
+              )}
+              <div className="min-w-0">
+                <p className="text-[11px] font-black leading-tight truncate">
+                  Gestión Escolar {selectedYear}
+                </p>
+                <p className="text-[9px] font-mono opacity-80 truncate">
+                  {isReadOnlyYear ? "Archivo histórico · Solo lectura" : "Gestión activa · Cambiar año"}
+                </p>
+              </div>
+            </div>
+            <ChevronRight className="w-3.5 h-3.5 opacity-60 shrink-0" />
+          </button>
         </div>
 
         {/* Quick Action Buttons Row (Admin / PIP only) */}
         {!isDocenteRole && (
-          <div className="px-3 pt-3 pb-2 grid grid-cols-2 gap-2 shrink-0">
+          <div className="px-3 pt-2.5 pb-2 grid grid-cols-2 gap-2 shrink-0">
             <button
               type="button"
+              disabled={isReadOnlyYear}
               onClick={() => {
+                if (isReadOnlyYear) return;
                 onOpenNewAip();
                 if (window.innerWidth < 1024) onCloseMobile();
               }}
-              className="flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-[#D92323] border border-red-200/80 text-[11px] font-bold transition-all cursor-pointer truncate shadow-2xs"
-              title="Registrar nueva sesión en el AIP"
+              className="flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-[#D92323] border border-red-200/80 text-[11px] font-bold transition-all cursor-pointer truncate shadow-2xs disabled:opacity-45 disabled:cursor-not-allowed"
+              title={isReadOnlyYear ? "Modo histórico: solo lectura" : "Registrar nueva sesión en el AIP"}
             >
-              <PlusCircle className="w-3.5 h-3.5 shrink-0" />
+              {isReadOnlyYear ? <Lock className="w-3 h-3 shrink-0" /> : <PlusCircle className="w-3.5 h-3.5 shrink-0" />}
               <span className="truncate">+ Sesión AIP</span>
             </button>
 
             <button
               type="button"
+              disabled={isReadOnlyYear}
               onClick={() => {
+                if (isReadOnlyYear) return;
                 onOpenNewDocente();
                 if (window.innerWidth < 1024) onCloseMobile();
               }}
-              className="flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200/80 text-[11px] font-bold transition-all cursor-pointer truncate shadow-2xs"
-              title="Registrar nuevo docente en el directorio"
+              className="flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200/80 text-[11px] font-bold transition-all cursor-pointer truncate shadow-2xs disabled:opacity-45 disabled:cursor-not-allowed"
+              title={isReadOnlyYear ? "Modo histórico: solo lectura" : "Registrar nuevo docente en el directorio"}
             >
-              <PlusCircle className="w-3.5 h-3.5 shrink-0" />
+              {isReadOnlyYear ? <Lock className="w-3 h-3 shrink-0" /> : <PlusCircle className="w-3.5 h-3.5 shrink-0" />}
               <span className="truncate">+ Docente</span>
             </button>
           </div>

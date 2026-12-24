@@ -1,107 +1,334 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
-    // Default-deny catch-all
+
+    // Pillar 1: Global Default-Deny Catch-All
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // Helper functions
-    function isValidDni(id) {
-      return id is string && id.size() == 8 && id.matches('^[0-9]+$');
-    }
-
-    function isValidRegistroId(id) {
-      return id is string && id.size() >= 10 && id.size() <= 128;
-    }
-
+    // =========================================================================
+    // Primitive Helpers (Evaluation Order: Auth -> Static Validation -> DB Reads)
+    // =========================================================================
     function incoming() {
       return request.resource.data;
     }
 
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && request.auth.token.email.size() >= 5
+        && request.auth.token.email.size() <= 120;
+    }
+
+    function myEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    // Bootstrapped Super Administrator (Prof. Martin Herick Cahuana Mendoza)
+    function isBootstrapAdmin() {
+      return isVerifiedUser() && myEmail() == 'martinherickcahuanamendoza@gmail.com';
+    }
+
+    function hasActiveAccess() {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/accesos_autorizados/$(myEmail()))
+        && get(/databases/$(database)/documents/accesos_autorizados/$(myEmail())).data.activo == true;
+    }
+
+    function myAccess() {
+      return get(/databases/$(database)/documents/accesos_autorizados/$(myEmail())).data;
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (hasActiveAccess() && myAccess().role == 'admin');
+    }
+
+    function isAdminOrDirectivo() {
+      return isBootstrapAdmin()
+        || (hasActiveAccess() && (myAccess().role == 'admin' || myAccess().role == 'directivo'));
+    }
+
+    function isAuthorizedDocente() {
+      return hasActiveAccess() && myAccess().role == 'docente';
+    }
+
+    function isEfDocente() {
+      return isAuthorizedDocente() && myAccess().isEducacionFisica == true;
+    }
+
+    function isAuthorizedStaff() {
+      return isBootstrapAdmin() || hasActiveAccess();
+    }
+
+    function myDocenteDni() {
+      return myAccess().docenteDni;
+    }
+
+    // =========================================================================
+    // Pillar 3: Path Variable & Format Guards
+    // =========================================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 4 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDni(id) {
+      return id is string && id.size() == 8 && id.matches('^[0-9]{8}$');
+    }
+
+    function isValidYearId(yearId) {
+      return yearId is string && yearId.size() == 4 && yearId.matches('^20[2-9][0-9]$');
+    }
+
+    function isValidEmailKey(emailKey) {
+      return emailKey is string
+        && emailKey.size() >= 5
+        && emailKey.size() <= 120
+        && emailKey.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
+    function isValidIsoTimestamp(val) {
+      return val is string && val.size() >= 10 && val.size() <= 40;
+    }
+
+    // =========================================================================
+    // Pillar 2: Standalone Entity Validation Blueprints (Anti-Update-Gap)
+    // =========================================================================
+    function isValidAccesoAutorizado(data, emailKey) {
+      return data.keys().hasAll(['email', 'role', 'activo', 'updatedAt'])
+        && data.keys().hasOnly([
+          'email', 'role', 'docenteDni', 'docenteNombre',
+          'isEducacionFisica', 'activo', 'updatedAt', 'updatedBy'
+        ])
+        && data.email is string && data.email == emailKey && isValidEmailKey(data.email)
+        && data.role is string && (data.role == 'admin' || data.role == 'directivo' || data.role == 'docente')
+        && (!('docenteDni' in data) || (data.docenteDni is string && (data.docenteDni == '' || isValidDni(data.docenteDni))))
+        && (!('docenteNombre' in data) || (data.docenteNombre is string && data.docenteNombre.size() <= 140))
+        && (!('isEducacionFisica' in data) || data.isEducacionFisica is bool)
+        && data.activo is bool
+        && isValidIsoTimestamp(data.updatedAt)
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 120));
+    }
+
+    function isValidSolicitudAcceso(data, requestUid) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'estado', 'createdAt'])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'photoURL', 'dniSolicitado',
+          'mensaje', 'estado', 'createdAt', 'reviewedAt', 'reviewedBy'
+        ])
+        && data.uid is string && data.uid == requestUid && data.uid.size() >= 6 && data.uid.size() <= 128
+        && data.email is string && isValidEmailKey(data.email)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 140
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && (!('dniSolicitado' in data) || (data.dniSolicitado is string && data.dniSolicitado.size() <= 8))
+        && (!('mensaje' in data) || (data.mensaje is string && data.mensaje.size() <= 300))
+        && data.estado is string && (data.estado == 'pendiente' || data.estado == 'aprobada' || data.estado == 'rechazada')
+        && isValidIsoTimestamp(data.createdAt)
+        && (!('reviewedAt' in data) || isValidIsoTimestamp(data.reviewedAt))
+        && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 120));
+    }
+
+    function isValidAuditLog(data, logId) {
+      return data.keys().hasAll([
+          'id', 'eventType', 'actorUid', 'actorEmail', 'actorRole',
+          'targetPath', 'details', 'anioGestion', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'eventType', 'actorUid', 'actorEmail', 'actorRole',
+          'targetPath', 'details', 'anioGestion', 'createdAt'
+        ])
+        && data.id is string && data.id == logId && isValidId(data.id)
+        && data.eventType is string && data.eventType.size() >= 3 && data.eventType.size() <= 60
+        && data.actorUid is string && data.actorUid == request.auth.uid && data.actorUid.size() <= 128
+        && data.actorEmail is string && data.actorEmail == myEmail() && data.actorEmail.size() <= 120
+        && data.actorRole is string && data.actorRole.size() >= 2 && data.actorRole.size() <= 30
+        && data.targetPath is string && data.targetPath.size() >= 1 && data.targetPath.size() <= 180
+        && data.details is string && data.details.size() >= 1 && data.details.size() <= 350
+        && (data.anioGestion is int || data.anioGestion is float) && data.anioGestion >= 2020 && data.anioGestion <= 2099
+        && isValidIsoTimestamp(data.createdAt);
+    }
+
+    function isValidSecurityConfig(data) {
+      return data.keys().hasAll(['id', 'adminEmail', 'sessionTimeoutMinutes', 'requireSecondaryPinForArchiveUnlock', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'adminEmail', 'sessionTimeoutMinutes',
+          'requireSecondaryPinForArchiveUnlock', 'secondaryPinHash', 'secondaryPinSalt',
+          'updatedAt', 'updatedBy'
+        ])
+        && data.id is string && data.id == 'seguridad'
+        && data.adminEmail is string && isValidEmailKey(data.adminEmail)
+        && (data.sessionTimeoutMinutes is int || data.sessionTimeoutMinutes is float)
+        && data.sessionTimeoutMinutes >= 0 && data.sessionTimeoutMinutes <= 480
+        && data.requireSecondaryPinForArchiveUnlock is bool
+        && (!('secondaryPinHash' in data) || (data.secondaryPinHash is string && data.secondaryPinHash.size() == 64))
+        && (!('secondaryPinSalt' in data) || (data.secondaryPinSalt is string && data.secondaryPinSalt.size() == 32))
+        && isValidIsoTimestamp(data.updatedAt)
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 120));
+    }
+
+    function isValidGestionActiva(data) {
+      return data.keys().hasAll(['id', 'anioActivo', 'aniosDisponibles', 'aniosArchivados', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'anioActivo', 'aniosDisponibles', 'aniosArchivados', 'updatedAt', 'updatedBy'])
+        && data.id is string && data.id == 'gestion_activa'
+        && data.anioActivo is int && data.anioActivo >= 2026 && data.anioActivo <= 2099
+        && data.aniosDisponibles is list && data.aniosDisponibles.size() >= 1 && data.aniosDisponibles.size() <= 20
+        && data.aniosDisponibles[0] is int
+        && data.aniosArchivados is list && data.aniosArchivados.size() <= 20
+        && (data.aniosArchivados.size() == 0 || data.aniosArchivados[0] is int)
+        && isValidIsoTimestamp(data.updatedAt)
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 120));
+    }
+
+    function isValidGestion(data, yearId) {
+      return data.keys().hasAll(['anio', 'nombre', 'denominacionOficial', 'estado', 'soloLectura', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['anio', 'nombre', 'denominacionOficial', 'estado', 'soloLectura', 'createdAt', 'updatedAt'])
+        && data.anio is int && string(data.anio) == yearId && data.anio >= 2026 && data.anio <= 2099
+        && data.nombre is string && data.nombre.size() >= 4 && data.nombre.size() <= 100
+        && data.denominacionOficial is string && data.denominacionOficial.size() <= 220
+        && data.estado is string && (data.estado == 'activa' || data.estado == 'cerrada' || data.estado == 'planificada')
+        && data.soloLectura is bool
+        && isValidIsoTimestamp(data.createdAt)
+        && isValidIsoTimestamp(data.updatedAt);
+    }
+
     function isValidDocente(data) {
       return data.keys().hasAll(['dni', 'apellidosNombres', 'grado', 'seccion', 'correo', 'celular', 'fechaNacimiento', 'especialidad'])
-        && (data.keys().size() == 8 || (
-             data.keys().size() == 11
-             && data.keys().hasAll(['condicion', 'escala', 'jornadaLaboral'])
-             && data.condicion is string && (data.condicion == 'Nombrado' || data.condicion == 'Contratado' || data.condicion == 'Designado' || data.condicion == 'Encargado')
-             && data.escala is string && (data.escala == 'I' || data.escala == 'II' || data.escala == 'III' || data.escala == 'IV' || data.escala == 'V' || data.escala == 'VI' || data.escala == 'VII' || data.escala == 'VIII' || data.escala == 'Sin Escala')
-             && (data.jornadaLaboral is int || data.jornadaLaboral is float) && (data.jornadaLaboral == 30 || data.jornadaLaboral == 40)
-           ))
-        && data.dni is string && data.dni.size() == 8 && data.dni.matches('^[0-9]+$')
+        && data.keys().hasOnly([
+          'dni', 'apellidosNombres', 'grado', 'seccion', 'correo', 'celular',
+          'fechaNacimiento', 'especialidad', 'condicion', 'escala', 'jornadaLaboral'
+        ])
+        && isValidDni(data.dni)
         && data.apellidosNombres is string && data.apellidosNombres.size() >= 5 && data.apellidosNombres.size() <= 120
         && data.grado is string && data.grado.size() >= 2 && data.grado.size() <= 40
         && data.seccion is string && data.seccion.size() >= 1 && data.seccion.size() <= 40
         && data.correo is string && data.correo.size() >= 5 && data.correo.size() <= 100
-        && data.celular is string && data.celular.size() == 9 && data.celular.matches('^9[0-9]+$')
+        && data.celular is string && data.celular.size() == 9 && data.celular.matches('^9[0-9]{8}$')
         && data.fechaNacimiento is string && data.fechaNacimiento.size() == 10
-        && data.especialidad is string && data.especialidad.size() >= 3 && data.especialidad.size() <= 100;
+        && data.especialidad is string && data.especialidad.size() >= 3 && data.especialidad.size() <= 100
+        && (!('condicion' in data) || (data.condicion is string && (data.condicion == 'Nombrado' || data.condicion == 'Contratado' || data.condicion == 'Designado' || data.condicion == 'Encargado')))
+        && (!('escala' in data) || (data.escala is string && (data.escala == 'I' || data.escala == 'II' || data.escala == 'III' || data.escala == 'IV' || data.escala == 'V' || data.escala == 'VI' || data.escala == 'VII' || data.escala == 'VIII' || data.escala == 'Sin Escala')))
+        && (!('jornadaLaboral' in data) || ((data.jornadaLaboral is int || data.jornadaLaboral is float) && (data.jornadaLaboral == 30 || data.jornadaLaboral == 40)));
     }
 
     function isValidRegistroAip(data) {
-      return data.keys().hasAll(['id', 'docenteDni', 'docenteNombre', 'fecha', 'hora', 'area', 'tema', 'recurso', 'presentoSesion', 'grado', 'seccion', 'estudiantesAsistentes', 'observacion', 'createdAt'])
-        && data.keys().size() == 14
-        && data.id is string && data.id.size() >= 10
-        && data.docenteDni is string && data.docenteDni.size() == 8 && data.docenteDni.matches('^[0-9]+$')
+      return data.keys().hasAll([
+          'id', 'docenteDni', 'docenteNombre', 'fecha', 'hora', 'area', 'tema',
+          'recurso', 'presentoSesion', 'grado', 'seccion', 'estudiantesAsistentes', 'observacion', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'docenteDni', 'docenteNombre', 'fecha', 'hora', 'area', 'tema',
+          'recurso', 'presentoSesion', 'grado', 'seccion', 'estudiantesAsistentes', 'observacion', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidDni(data.docenteDni)
         && data.docenteNombre is string && data.docenteNombre.size() >= 3 && data.docenteNombre.size() <= 120
         && data.fecha is string && data.fecha.size() == 10
         && (data.hora is int || data.hora is float) && data.hora >= 1 && data.hora <= 6
         && data.area is string && data.area.size() >= 3 && data.area.size() <= 60
         && data.tema is string && data.tema.size() >= 1 && data.tema.size() <= 300
-        && data.recurso is string && data.recurso.size() >= 0 && data.recurso.size() <= 300
+        && data.recurso is string && data.recurso.size() <= 300
         && data.presentoSesion is bool
         && data.grado is string && data.grado.size() >= 1 && data.grado.size() <= 40
         && data.seccion is string && data.seccion.size() >= 1 && data.seccion.size() <= 40
         && (data.estudiantesAsistentes is int || data.estudiantesAsistentes is float) && data.estudiantesAsistentes >= 0 && data.estudiantesAsistentes <= 150
-        && data.observacion is string && data.observacion.size() >= 0 && data.observacion.size() <= 1000
-        && data.createdAt is string;
+        && data.observacion is string && data.observacion.size() <= 1000
+        && isValidIsoTimestamp(data.createdAt);
     }
 
-    match /docentes/{docenteId} {
-      allow read: if true;
-      allow create: if isValidDni(docenteId) && docenteId == incoming().dni && isValidDocente(incoming());
-      allow update: if isValidDni(docenteId) && docenteId == incoming().dni && isValidDocente(incoming());
-      allow delete: if true;
+    function isValidRegistroBiblioteca(data) {
+      return data.keys().hasAll([
+          'id', 'docenteDni', 'docenteNombre', 'fecha', 'horarioTexto',
+          'tipoRecurso', 'modalidad', 'estadoDevolucion', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'docenteDni', 'docenteNombre', 'fecha', 'horarioId', 'horarioTexto',
+          'horaInicio', 'horaFin', 'grado', 'seccion', 'estudiantesAsistentes',
+          'area', 'actividadProposito', 'tipoRecurso', 'librosDetalle', 'tabletasDetalle',
+          'modalidad', 'estadoDevolucion', 'fechaHoraDevolucion', 'condicionDevolucion',
+          'obraPlanLector', 'responsableEntrega', 'observaciones', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.docenteDni is string && data.docenteDni.size() >= 1 && data.docenteDni.size() <= 20
+        && data.docenteNombre is string && data.docenteNombre.size() >= 2 && data.docenteNombre.size() <= 140
+        && data.fecha is string && data.fecha.size() == 10
+        && (!('horarioId' in data) || (data.horarioId is string && data.horarioId.size() <= 40))
+        && data.horarioTexto is string && data.horarioTexto.size() >= 1 && data.horarioTexto.size() <= 120
+        && (!('horaInicio' in data) || (data.horaInicio is string && data.horaInicio.size() <= 20))
+        && (!('horaFin' in data) || (data.horaFin is string && data.horaFin.size() <= 20))
+        && (!('grado' in data) || (data.grado is string && data.grado.size() <= 40))
+        && (!('seccion' in data) || (data.seccion is string && data.seccion.size() <= 40))
+        && (!('estudiantesAsistentes' in data) || ((data.estudiantesAsistentes is int || data.estudiantesAsistentes is float) && data.estudiantesAsistentes >= 0 && data.estudiantesAsistentes <= 200))
+        && (!('area' in data) || (data.area is string && data.area.size() <= 80))
+        && (!('actividadProposito' in data) || (data.actividadProposito is string && data.actividadProposito.size() <= 400))
+        && data.tipoRecurso is string && (data.tipoRecurso == 'libro' || data.tipoRecurso == 'tableta' || data.tipoRecurso == 'ambos')
+        && (!('librosDetalle' in data) || data.librosDetalle is map)
+        && (!('tabletasDetalle' in data) || data.tabletasDetalle is map)
+        && data.modalidad is string && (data.modalidad == 'sala' || data.modalidad == 'aula' || data.modalidad == 'prestamo_domicilio')
+        && data.estadoDevolucion is string && (data.estadoDevolucion == 'devuelto' || data.estadoDevolucion == 'en_uso' || data.estadoDevolucion == 'observado')
+        && (!('fechaHoraDevolucion' in data) || (data.fechaHoraDevolucion is string && data.fechaHoraDevolucion.size() <= 40))
+        && (!('condicionDevolucion' in data) || (data.condicionDevolucion is string && data.condicionDevolucion.size() <= 250))
+        && (!('obraPlanLector' in data) || (data.obraPlanLector is string && data.obraPlanLector.size() <= 180))
+        && (!('responsableEntrega' in data) || (data.responsableEntrega is string && data.responsableEntrega.size() <= 120))
+        && (!('observaciones' in data) || (data.observaciones is string && data.observaciones.size() <= 1000))
+        && isValidIsoTimestamp(data.createdAt);
     }
 
-    match /registros_aip/{registroId} {
-      allow read: if true;
-      allow create: if isValidRegistroId(registroId) && registroId == incoming().id && isValidRegistroAip(incoming());
-      allow update: if isValidRegistroId(registroId) && registroId == incoming().id && isValidRegistroAip(incoming());
-      allow delete: if true;
+    function isValidLibroStock(data) {
+      return data.keys().hasAll([
+          'id', 'codigo', 'titulo', 'autor', 'categoria',
+          'cantidadTotal', 'cantidadDisponible', 'ubicacion', 'estadoFisico', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'codigo', 'titulo', 'autor', 'editorial', 'categoria', 'gradoSugerido',
+          'cantidadTotal', 'cantidadDisponible', 'ubicacion', 'estadoFisico',
+          'esPlanLector', 'isbn', 'observaciones', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.codigo is string && data.codigo.size() >= 1 && data.codigo.size() <= 60
+        && data.titulo is string && data.titulo.size() >= 1 && data.titulo.size() <= 200
+        && data.autor is string && data.autor.size() <= 160
+        && (!('editorial' in data) || (data.editorial is string && data.editorial.size() <= 120))
+        && data.categoria is string && data.categoria.size() >= 1 && data.categoria.size() <= 100
+        && (!('gradoSugerido' in data) || (data.gradoSugerido is string && data.gradoSugerido.size() <= 60))
+        && (data.cantidadTotal is int || data.cantidadTotal is float) && data.cantidadTotal >= 0 && data.cantidadTotal <= 5000
+        && (data.cantidadDisponible is int || data.cantidadDisponible is float) && data.cantidadDisponible >= 0 && data.cantidadDisponible <= 5000
+        && data.ubicacion is string && data.ubicacion.size() <= 100
+        && data.estadoFisico is string && (data.estadoFisico == 'Excelente' || data.estadoFisico == 'Bueno' || data.estadoFisico == 'Regular' || data.estadoFisico == 'En reparación')
+        && (!('esPlanLector' in data) || data.esPlanLector is bool)
+        && (!('isbn' in data) || (data.isbn is string && data.isbn.size() <= 40))
+        && (!('observaciones' in data) || (data.observaciones is string && data.observaciones.size() <= 600))
+        && isValidIsoTimestamp(data.createdAt)
+        && (!('updatedAt' in data) || isValidIsoTimestamp(data.updatedAt));
     }
 
-    match /registros_biblioteca/{registroId} {
-      allow read: if true;
-      allow create: if true;
-      allow update: if true;
-      allow delete: if true;
-    }
-
-    match /libros_stock/{libroId} {
-      allow read: if true;
-      allow create: if true;
-      allow update: if true;
-      allow delete: if true;
-    }
-
-    match /fechas_especiales/{fechaId} {
-      allow read: if true;
-      allow create: if true;
-      allow update: if true;
-      allow delete: if true;
-    }
-
-    match /configuracion_sistema/{configId} {
-      allow read: if true;
-      allow create: if true;
-      allow update: if true;
-      allow delete: if true;
-    }
-
-    function isValidTrayectoriaId(id) {
-      return id is string && id.size() >= 6 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    function isValidFechaEspecial(data) {
+      return data.keys().hasAll(['id', 'fecha', 'titulo', 'tipo', 'sinActividadAip', 'motivoJustificacion', 'activo'])
+        && data.keys().hasOnly([
+          'id', 'fecha', 'fechaFin', 'esRango', 'diasRango', 'titulo', 'tipo',
+          'sinActividadAip', 'motivoJustificacion', 'activo', 'turno', 'docentesAfectados', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.fecha is string && data.fecha.size() == 10
+        && (!('fechaFin' in data) || (data.fechaFin is string && data.fechaFin.size() <= 10))
+        && (!('esRango' in data) || data.esRango is bool)
+        && (!('diasRango' in data) || ((data.diasRango is int || data.diasRango is float) && data.diasRango >= 1 && data.diasRango <= 366))
+        && data.titulo is string && data.titulo.size() >= 2 && data.titulo.size() <= 180
+        && data.tipo is string && data.tipo.size() >= 2 && data.tipo.size() <= 60
+        && data.sinActividadAip is bool
+        && data.motivoJustificacion is string && data.motivoJustificacion.size() <= 1000
+        && data.activo is bool
+        && (!('turno' in data) || (data.turno is string && (data.turno == 'ambos' || data.turno == 'mañana' || data.turno == 'tarde')))
+        && (!('docentesAfectados' in data) || (data.docentesAfectados is string && data.docentesAfectados.size() <= 200))
+        && (!('createdAt' in data) || isValidIsoTimestamp(data.createdAt));
     }
 
     function isValidFichaTrayectoria(data) {
@@ -115,7 +342,7 @@ service cloud.firestore {
           'anio', 'nombres', 'porcentajeAvance', 'tieneImportadosPendientes',
           'updatedByRole', 'fichaData', 'createdAt', 'updatedAt'
         ])
-        && isValidTrayectoriaId(data.id)
+        && isValidId(data.id)
         && data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 80
         && isValidDni(data.docenteDni)
         && data.docenteNombre is string && data.docenteNombre.size() >= 2 && data.docenteNombre.size() <= 140
@@ -129,8 +356,8 @@ service cloud.firestore {
         && data.updatedByRole is string
         && (data.updatedByRole == 'tutor' || data.updatedByRole == 'ef_primaria' || data.updatedByRole == 'admin')
         && data.fichaData is map
-        && data.createdAt is string && data.createdAt.size() <= 40
-        && data.updatedAt is string && data.updatedAt.size() <= 40;
+        && isValidIsoTimestamp(data.createdAt)
+        && isValidIsoTimestamp(data.updatedAt);
     }
 
     function isValidTrayectoriaAula(data) {
@@ -141,34 +368,414 @@ service cloud.firestore {
         && data.grado is string && data.grado.size() <= 60
         && data.seccion is string && data.seccion.size() <= 40
         && data.instConfig is map
-        && data.updatedAt is string && data.updatedAt.size() <= 40;
+        && isValidIsoTimestamp(data.updatedAt);
+    }
+
+    // =========================================================================
+    // 1. RBAC Access Registry (Zero Enumeration — Users Can Only Read Own Key)
+    // =========================================================================
+    match /accesos_autorizados/{emailKey} {
+      allow get: if isVerifiedUser() && isValidEmailKey(emailKey) && (emailKey == myEmail() || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidEmailKey(emailKey)
+        && isValidAccesoAutorizado(incoming(), emailKey)
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidEmailKey(emailKey)
+        && isValidAccesoAutorizado(incoming(), emailKey)
+        && incoming().email == existing().email
+        && isAdmin();
+      allow delete: if isVerifiedUser() && isValidEmailKey(emailKey) && isAdmin();
+    }
+
+    // =========================================================================
+    // 2. Teacher Access Requests (Self-submit only; Admin approves/rejects)
+    // =========================================================================
+    match /solicitudes_acceso/{requestUid} {
+      allow get: if isVerifiedUser() && (requestUid == request.auth.uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && requestUid == request.auth.uid
+        && isValidSolicitudAcceso(incoming(), requestUid)
+        && incoming().email == myEmail()
+        && incoming().estado == 'pendiente';
+      allow update: if isVerifiedUser()
+        && isValidSolicitudAcceso(incoming(), requestUid)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && isAdmin();
+      allow delete: if isVerifiedUser() && isAdmin();
+    }
+
+    // =========================================================================
+    // 3. Immutable Append-Only Security Audit Log
+    // =========================================================================
+    match /auditoria_seguridad/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidAuditLog(incoming(), logId);
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // 4. System Configuration (Split: Sensitive Security vs Active Year Pointer)
+    // =========================================================================
+    match /configuracion_sistema/seguridad {
+      allow get: if isAdmin();
+      allow create, update: if isVerifiedUser() && isValidSecurityConfig(incoming()) && isAdmin();
+      allow delete: if false;
+    }
+
+    match /configuracion_sistema/gestion_activa {
+      allow get: if isAuthorizedStaff();
+      allow create, update: if isVerifiedUser() && isValidGestionActiva(incoming()) && isAdmin();
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 5. Shared Global Library Inventory (Physical Books Across School Years)
+    // =========================================================================
+    match /libros_stock/{libroId} {
+      allow get: if isAuthorizedStaff() && isValidId(libroId);
+      allow list: if isAuthorizedStaff();
+      allow create: if isVerifiedUser()
+        && isValidId(libroId)
+        && libroId == incoming().id
+        && isValidLibroStock(incoming())
+        && isAdminOrDirectivo();
+      allow update: if isVerifiedUser()
+        && isValidId(libroId)
+        && libroId == incoming().id
+        && isValidLibroStock(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && isAdminOrDirectivo();
+      allow delete: if isVerifiedUser() && isValidId(libroId) && isAdmin();
+    }
+
+    // =========================================================================
+    // 6. Legacy 2026 Historical Archive Collections (Preserved Intact & Protected)
+    //    - Read access preserved for Admin/Directivo & own Docente records
+    //    - Writes strictly restricted to Admin (protecting 2026 archive)
+    // =========================================================================
+    match /docentes/{docenteId} {
+      allow get: if isVerifiedUser() && isValidDni(docenteId) && (
+        isAdminOrDirectivo() || (isAuthorizedDocente() && docenteId == myDocenteDni())
+      );
+      allow list: if isAdminOrDirectivo()
+        || (isAuthorizedDocente() && existing().dni == myDocenteDni());
+      allow create: if isVerifiedUser()
+        && isValidDni(docenteId)
+        && docenteId == incoming().dni
+        && isValidDocente(incoming())
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidDni(docenteId)
+        && docenteId == incoming().dni
+        && isValidDocente(incoming())
+        && incoming().dni == existing().dni
+        && isAdmin();
+      allow delete: if isVerifiedUser() && isValidDni(docenteId) && isAdmin();
+    }
+
+    match /registros_aip/{registroId} {
+      allow get: if isVerifiedUser() && isValidId(registroId) && (
+        isAdminOrDirectivo() || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni())
+      );
+      allow list: if isAdminOrDirectivo()
+        || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni());
+      allow create: if isVerifiedUser()
+        && isValidId(registroId)
+        && registroId == incoming().id
+        && isValidRegistroAip(incoming())
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(registroId)
+        && registroId == incoming().id
+        && isValidRegistroAip(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(registroId) && isAdmin();
+    }
+
+    match /registros_biblioteca/{registroId} {
+      allow get: if isVerifiedUser() && isValidId(registroId) && (
+        isAdminOrDirectivo() || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni())
+      );
+      allow list: if isAdminOrDirectivo()
+        || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni());
+      allow create: if isVerifiedUser()
+        && isValidId(registroId)
+        && registroId == incoming().id
+        && isValidRegistroBiblioteca(incoming())
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(registroId)
+        && registroId == incoming().id
+        && isValidRegistroBiblioteca(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(registroId) && isAdmin();
+    }
+
+    match /fechas_especiales/{fechaId} {
+      allow get: if isAuthorizedStaff() && isValidId(fechaId);
+      allow list: if isAuthorizedStaff();
+      allow create: if isVerifiedUser()
+        && isValidId(fechaId)
+        && fechaId == incoming().id
+        && isValidFechaEspecial(incoming())
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(fechaId)
+        && fechaId == incoming().id
+        && isValidFechaEspecial(incoming())
+        && incoming().id == existing().id
+        && isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(fechaId) && isAdmin();
     }
 
     match /fichas_trayectoria/{fichaId} {
-      allow read: if true;
-      allow create: if isValidTrayectoriaId(fichaId)
+      allow get: if isVerifiedUser() && isValidId(fichaId) && (
+        isAdminOrDirectivo()
+        || isEfDocente()
+        || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni())
+      );
+      allow list: if isAdminOrDirectivo()
+        || isEfDocente()
+        || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni());
+      allow create: if isVerifiedUser()
+        && isValidId(fichaId)
         && fichaId == incoming().id
         && isValidFichaTrayectoria(incoming())
-        && exists(/databases/$(database)/documents/docentes/$(incoming().docenteDni));
-      allow update: if isValidTrayectoriaId(fichaId)
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(fichaId)
         && fichaId == incoming().id
         && isValidFichaTrayectoria(incoming())
-        && incoming().docenteDni == resource.data.docenteDni
-        && incoming().id == resource.data.id;
-      allow delete: if isValidTrayectoriaId(fichaId);
+        && incoming().id == existing().id
+        && incoming().docenteDni == existing().docenteDni
+        && incoming().createdAt == existing().createdAt
+        && isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(fichaId) && isAdmin();
     }
 
     match /trayectoria_aulas/{docenteDni} {
-      allow read: if true;
-      allow create: if isValidDni(docenteDni)
+      allow get: if isVerifiedUser() && isValidDni(docenteDni) && (
+        isAdminOrDirectivo()
+        || isEfDocente()
+        || (isAuthorizedDocente() && docenteDni == myDocenteDni())
+      );
+      allow list: if isAdminOrDirectivo()
+        || isEfDocente()
+        || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni());
+      allow create: if isVerifiedUser()
+        && isValidDni(docenteDni)
         && docenteDni == incoming().docenteDni
         && isValidTrayectoriaAula(incoming())
-        && exists(/databases/$(database)/documents/docentes/$(docenteDni));
-      allow update: if isValidDni(docenteDni)
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidDni(docenteDni)
         && docenteDni == incoming().docenteDni
         && isValidTrayectoriaAula(incoming())
-        && incoming().docenteDni == resource.data.docenteDni;
-      allow delete: if isValidDni(docenteDni);
+        && incoming().docenteDni == existing().docenteDni
+        && isAdmin();
+      allow delete: if isVerifiedUser() && isValidDni(docenteDni) && isAdmin();
+    }
+
+    // =========================================================================
+    // 7. Multi-Year School Management (Gestión Escolar 2027, 2028, ...)
+    // =========================================================================
+    match /gestiones/{yearId} {
+      allow get: if isAuthorizedStaff() && isValidYearId(yearId);
+      allow list: if isAuthorizedStaff();
+      allow create: if isVerifiedUser()
+        && isValidYearId(yearId)
+        && isValidGestion(incoming(), yearId)
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidYearId(yearId)
+        && isValidGestion(incoming(), yearId)
+        && incoming().anio == existing().anio
+        && incoming().createdAt == existing().createdAt
+        && isAdmin();
+      allow delete: if false;
+
+      // 7a. Year-scoped Docentes (PII Isolated: Admin/Directivo or own DNI only)
+      match /docentes/{docenteId} {
+        allow get: if isVerifiedUser() && isValidYearId(yearId) && isValidDni(docenteId) && (
+          isAdminOrDirectivo() || (isAuthorizedDocente() && docenteId == myDocenteDni())
+        );
+        allow list: if isAdminOrDirectivo()
+          || (isAuthorizedDocente() && existing().dni == myDocenteDni());
+        allow create: if isVerifiedUser()
+          && isValidYearId(yearId)
+          && isValidDni(docenteId)
+          && docenteId == incoming().dni
+          && isValidDocente(incoming())
+          && isAdmin();
+        allow update: if isVerifiedUser()
+          && isValidYearId(yearId)
+          && isValidDni(docenteId)
+          && docenteId == incoming().dni
+          && isValidDocente(incoming())
+          && incoming().dni == existing().dni
+          && isAdmin();
+        allow delete: if isVerifiedUser() && isValidYearId(yearId) && isValidDni(docenteId) && isAdmin();
+      }
+
+      // 7b. Year-scoped AIP Records
+      match /registros_aip/{registroId} {
+        allow get: if isVerifiedUser() && isValidYearId(yearId) && isValidId(registroId) && (
+          isAdminOrDirectivo() || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni())
+        );
+        allow list: if isAdminOrDirectivo()
+          || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni());
+        allow create: if isVerifiedUser()
+          && isValidYearId(yearId)
+          && isValidId(registroId)
+          && registroId == incoming().id
+          && isValidRegistroAip(incoming())
+          && (isAdminOrDirectivo() || (isAuthorizedDocente() && incoming().docenteDni == myDocenteDni()));
+        allow update: if isVerifiedUser()
+          && isValidYearId(yearId)
+          && isValidId(registroId)
+          && registroId == incoming().id
+          && isValidRegistroAip(incoming())
+          && incoming().id == existing().id
+          && incoming().docenteDni == existing().docenteDni
+          && incoming().createdAt == existing().createdAt
+          && (isAdminOrDirectivo() || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni()));
+        allow delete: if isVerifiedUser() && isValidYearId(yearId) && isValidId(registroId) && isAdmin();
+      }
+
+      // 7c. Year-scoped Biblioteca Records
+      match /registros_biblioteca/{registroId} {
+        allow get: if isVerifiedUser() && isValidYearId(yearId) && isValidId(registroId) && (
+          isAdminOrDirectivo() || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni())
+        );
+        allow list: if isAdminOrDirectivo()
+          || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni());
+        allow create: if isVerifiedUser()
+          && isValidYearId(yearId)
+          && isValidId(registroId)
+          && registroId == incoming().id
+          && isValidRegistroBiblioteca(incoming())
+          && (isAdminOrDirectivo() || (isAuthorizedDocente() && incoming().docenteDni == myDocenteDni()));
+        allow update: if isVerifiedUser()
+          && isValidYearId(yearId)
+          && isValidId(registroId)
+          && registroId == incoming().id
+          && isValidRegistroBiblioteca(incoming())
+          && incoming().id == existing().id
+          && incoming().docenteDni == existing().docenteDni
+          && incoming().createdAt == existing().createdAt
+          && (isAdminOrDirectivo() || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni()));
+        allow delete: if isVerifiedUser() && isValidYearId(yearId) && isValidId(registroId) && isAdmin();
+      }
+
+      // 7d. Year-scoped Fechas Especiales
+      match /fechas_especiales/{fechaId} {
+        allow get: if isAuthorizedStaff() && isValidYearId(yearId) && isValidId(fechaId);
+        allow list: if isAuthorizedStaff();
+        allow create: if isVerifiedUser()
+          && isValidYearId(yearId)
+          && isValidId(fechaId)
+          && fechaId == incoming().id
+          && isValidFechaEspecial(incoming())
+          && isAdminOrDirectivo();
+        allow update: if isVerifiedUser()
+          && isValidYearId(yearId)
+          && isValidId(fechaId)
+          && fechaId == incoming().id
+          && isValidFechaEspecial(incoming())
+          && incoming().id == existing().id
+          && isAdminOrDirectivo();
+        allow delete: if isVerifiedUser() && isValidYearId(yearId) && isValidId(fechaId) && isAdmin();
+      }
+
+      // 7e. Year-scoped Fichas de Trayectoria Educativa (Anexo N.° 3)
+      // Tiered Identity Logic:
+      //   Tier 1: Admin or Owner Tutor can create/update/delete full ficha
+      //   Tier 2: Ed. Física specialist can ONLY patch fichaData/porcentajeAvance/updatedByRole/updatedAt
+      match /fichas_trayectoria/{fichaId} {
+        allow get: if isVerifiedUser() && isValidYearId(yearId) && isValidId(fichaId) && (
+          isAdminOrDirectivo()
+          || isEfDocente()
+          || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni())
+        );
+        allow list: if isAdminOrDirectivo()
+          || isEfDocente()
+          || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni());
+        allow create: if isVerifiedUser()
+          && isValidYearId(yearId)
+          && isValidId(fichaId)
+          && fichaId == incoming().id
+          && isValidFichaTrayectoria(incoming())
+          && (
+            isAdmin()
+            || (isAuthorizedDocente() && incoming().docenteDni == myDocenteDni())
+          );
+        allow update: if isVerifiedUser()
+          && isValidYearId(yearId)
+          && isValidId(fichaId)
+          && fichaId == incoming().id
+          && isValidFichaTrayectoria(incoming())
+          && incoming().id == existing().id
+          && incoming().docenteDni == existing().docenteDni
+          && incoming().createdAt == existing().createdAt
+          && (
+            isAdmin()
+            || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni())
+            || (
+              isEfDocente()
+              && incoming().updatedByRole == 'ef_primaria'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['fichaData', 'porcentajeAvance', 'updatedByRole', 'updatedAt'])
+            )
+          );
+        allow delete: if isVerifiedUser() && isValidYearId(yearId) && isValidId(fichaId) && (
+          isAdmin()
+          || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni())
+        );
+      }
+
+      // 7f. Year-scoped Trayectoria Aulas (Classroom metadata without private PII)
+      match /trayectoria_aulas/{docenteDni} {
+        allow get: if isVerifiedUser() && isValidYearId(yearId) && isValidDni(docenteDni) && (
+          isAdminOrDirectivo()
+          || isEfDocente()
+          || (isAuthorizedDocente() && docenteDni == myDocenteDni())
+        );
+        allow list: if isAdminOrDirectivo()
+          || isEfDocente()
+          || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni());
+        allow create: if isVerifiedUser()
+          && isValidYearId(yearId)
+          && isValidDni(docenteDni)
+          && docenteDni == incoming().docenteDni
+          && isValidTrayectoriaAula(incoming())
+          && (
+            isAdmin()
+            || (isAuthorizedDocente() && docenteDni == myDocenteDni())
+          );
+        allow update: if isVerifiedUser()
+          && isValidYearId(yearId)
+          && isValidDni(docenteDni)
+          && docenteDni == incoming().docenteDni
+          && isValidTrayectoriaAula(incoming())
+          && incoming().docenteDni == existing().docenteDni
+          && (
+            isAdmin()
+            || (isAuthorizedDocente() && docenteDni == myDocenteDni())
+          );
+        allow delete: if isVerifiedUser() && isValidYearId(yearId) && isValidDni(docenteDni) && isAdmin();
+      }
     }
   }
 }

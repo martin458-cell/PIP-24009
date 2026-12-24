@@ -49,6 +49,8 @@ interface BibliotecaModuleProps {
   onDeleteRegistro: (id: string) => Promise<void>;
   onSaveLibroStock: (libro: LibroStock) => Promise<void>;
   onDeleteLibroStock: (id: string) => Promise<void>;
+  selectedYear?: number;
+  isReadOnlyYear?: boolean;
 }
 
 type TabKey = "docentes" | "libros_stock" | "tabletas" | "horario" | "plan_lector";
@@ -60,7 +62,9 @@ export default function BibliotecaModule({
   onSaveRegistro,
   onDeleteRegistro,
   onSaveLibroStock,
-  onDeleteLibroStock
+  onDeleteLibroStock,
+  selectedYear = 2027,
+  isReadOnlyYear = false
 }: BibliotecaModuleProps) {
   // Navigation Tabs - Separated to avoid confusion
   const [activeTab, setActiveTab] = useState<TabKey>("docentes");
@@ -111,6 +115,7 @@ export default function BibliotecaModule({
 
   // Quick action status update
   const handleQuickReturn = async (reg: RegistroBiblioteca) => {
+    if (isReadOnlyYear) return;
     const updated: RegistroBiblioteca = {
       ...reg,
       estadoDevolucion: "devuelto",
@@ -122,6 +127,7 @@ export default function BibliotecaModule({
 
   // Loan from Stock to a teacher
   const handleLoanFromStock = (libro: LibroStock) => {
+    if (isReadOnlyYear) return;
     // Switch to docentes tab and open form with pre-selected book
     setActiveTab("docentes");
     setEditingRegistro({
@@ -312,18 +318,20 @@ export default function BibliotecaModule({
               <span>Exportar Excel</span>
             </button>
 
-            <button
-              onClick={() => {
-                setActiveTab("docentes");
-                setEditingRegistro(null);
-                setShowForm(true);
-                window.scrollTo({ top: 0, behavior: "smooth" });
-              }}
-              className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black tracking-wider uppercase transition-all shadow-lg hover:shadow-emerald-500/25 flex items-center gap-2 cursor-pointer"
-            >
-              <Plus className="w-4 h-4 text-slate-950 stroke-[3]" />
-              <span>+ Registrar Atención Docente</span>
-            </button>
+            {!isReadOnlyYear && (
+              <button
+                onClick={() => {
+                  setActiveTab("docentes");
+                  setEditingRegistro(null);
+                  setShowForm(true);
+                  window.scrollTo({ top: 0, behavior: "smooth" });
+                }}
+                className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black tracking-wider uppercase transition-all shadow-lg hover:shadow-emerald-500/25 flex items-center gap-2 cursor-pointer"
+              >
+                <Plus className="w-4 h-4 text-slate-950 stroke-[3]" />
+                <span>+ Registrar Atención Docente</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -484,7 +492,7 @@ export default function BibliotecaModule({
           >
             <div className="flex items-center gap-2">
               <BookmarkCheck className="w-4 h-4" />
-              <span className="text-xs sm:text-sm uppercase tracking-tight">5. Plan Lector 2026</span>
+              <span className="text-xs sm:text-sm uppercase tracking-tight">5. Plan Lector {selectedYear}</span>
             </div>
             <span className={`text-[10px] font-normal ${activeTab === "plan_lector" ? "text-emerald-100" : "text-slate-500"}`}>
               Obras por grado
@@ -598,23 +606,25 @@ export default function BibliotecaModule({
                 />
               </div>
 
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingRegistro(null);
-                    setShowForm(true);
-                    setTimeout(() => {
-                      const el = document.getElementById("formulario-atencion-biblioteca");
-                      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
-                    }, 50);
-                  }}
-                  className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs transition-all shadow-sm cursor-pointer flex items-center gap-2 whitespace-nowrap"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>+ Registrar Atención a Docente</span>
-                </button>
-              </div>
+              {!isReadOnlyYear && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingRegistro(null);
+                      setShowForm(true);
+                      setTimeout(() => {
+                        const el = document.getElementById("formulario-atencion-biblioteca");
+                        if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+                      }, 50);
+                    }}
+                    className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs transition-all shadow-sm cursor-pointer flex items-center gap-2 whitespace-nowrap"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>+ Registrar Atención a Docente</span>
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Filter Pills */}
@@ -864,44 +874,46 @@ export default function BibliotecaModule({
                       </div>
 
                       {/* Right: Actions */}
-                      <div className="flex sm:flex-row lg:flex-col items-center sm:items-end justify-end gap-2 shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-100">
-                        {isEnUso && (
-                          <button
-                            type="button"
-                            onClick={() => handleQuickReturn(reg)}
-                            className="w-full sm:w-auto px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black transition-all flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
-                            title="Confirmar recepción de material devuelto"
-                          >
-                            <Check className="w-4 h-4 stroke-[3]" />
-                            <span>Marcar Devuelto</span>
-                          </button>
-                        )}
+                      {!isReadOnlyYear && (
+                        <div className="flex sm:flex-row lg:flex-col items-center sm:items-end justify-end gap-2 shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-100">
+                          {isEnUso && (
+                            <button
+                              type="button"
+                              onClick={() => handleQuickReturn(reg)}
+                              className="w-full sm:w-auto px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black transition-all flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
+                              title="Confirmar recepción de material devuelto"
+                            >
+                              <Check className="w-4 h-4 stroke-[3]" />
+                              <span>Marcar Devuelto</span>
+                            </button>
+                          )}
 
-                        <div className="flex items-center gap-1.5 w-full sm:w-auto justify-end">
-                          <button
-                            type="button"
-                            onClick={() => handleStartEdit(reg)}
-                            className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs hover:shadow-xs"
-                            title="Editar o modificar los datos de esta atención"
-                          >
-                            <Edit2 className="w-3.5 h-3.5 text-amber-700 stroke-[2.5]" />
-                            <span>Editar</span>
-                          </button>
+                          <div className="flex items-center gap-1.5 w-full sm:w-auto justify-end">
+                            <button
+                              type="button"
+                              onClick={() => handleStartEdit(reg)}
+                              className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs hover:shadow-xs"
+                              title="Editar o modificar los datos de esta atención"
+                            >
+                              <Edit2 className="w-3.5 h-3.5 text-amber-700 stroke-[2.5]" />
+                              <span>Editar</span>
+                            </button>
 
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              if (window.confirm(`¿Está seguro de eliminar el registro de biblioteca de ${reg.docenteNombre}?`)) {
-                                await onDeleteRegistro(reg.id);
-                              }
-                            }}
-                            className="p-1.5 rounded-xl text-slate-400 hover:text-red-600 hover:bg-red-50 border border-transparent hover:border-red-200 transition-colors cursor-pointer"
-                            title="Eliminar registro"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (window.confirm(`¿Está seguro de eliminar el registro de biblioteca de ${reg.docenteNombre}?`)) {
+                                  await onDeleteRegistro(reg.id);
+                                }
+                              }}
+                              className="p-1.5 rounded-xl text-slate-400 hover:text-red-600 hover:bg-red-50 border border-transparent hover:border-red-200 transition-colors cursor-pointer"
+                              title="Eliminar registro"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
                         </div>
-                      </div>
+                      )}
                     </div>
                   </div>
                 );

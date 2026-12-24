@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { School, Search, Clock, Menu, X, ShieldCheck, LogOut, User, PanelLeftClose, PanelLeftOpen, Maximize2, Minimize2 } from "lucide-react";
+import { School, Search, Clock, Menu, X, ShieldCheck, LogOut, User, PanelLeftClose, PanelLeftOpen, Maximize2, Minimize2, Calendar, Archive, ChevronDown } from "lucide-react";
 import { SCHOOL_LOGO_PATH } from "../assets/schoolLogo";
 import { AuthUser } from "../types";
 
@@ -15,6 +15,9 @@ interface TopNavbarProps {
   currentUser: AuthUser | null;
   onLogout: () => void;
   onOpenSecurityModal: () => void;
+  selectedYear: number;
+  isReadOnlyYear: boolean;
+  onOpenGestionModal: () => void;
 }
 
 export default function TopNavbar({
@@ -28,7 +31,10 @@ export default function TopNavbar({
   activeModuleName,
   currentUser,
   onLogout,
-  onOpenSecurityModal
+  onOpenSecurityModal,
+  selectedYear,
+  isReadOnlyYear,
+  onOpenGestionModal
 }: TopNavbarProps) {
   const [timeString, setTimeString] = useState<string>("");
   const [dateString, setDateString] = useState<string>("");
@@ -163,8 +169,31 @@ export default function TopNavbar({
             </div>
           )}
 
-          {/* Right: Live Clock, User Profile, Security & Logout */}
+          {/* Right: Active School Year Switcher, Live Clock, User Profile, Security & Logout */}
           <div className="flex items-center gap-2">
+
+            {/* Active School Year / Archive Switcher */}
+            <button
+              type="button"
+              onClick={onOpenGestionModal}
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl border text-xs font-black transition-all cursor-pointer shadow-2xs ${
+                isReadOnlyYear
+                  ? "bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-900"
+                  : "bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-900"
+              }`}
+              title="Cambiar entre Gestión Escolar 2027 e Histórico Anual 2026"
+            >
+              {isReadOnlyYear ? (
+                <Archive className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              ) : (
+                <Calendar className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              )}
+              <span className="font-mono">{selectedYear}</span>
+              <span className="hidden sm:inline text-[10px] font-bold uppercase tracking-wider opacity-80">
+                {isReadOnlyYear ? "Histórico" : "Activa"}
+              </span>
+              <ChevronDown className="w-3 h-3 opacity-60 shrink-0" />
+            </button>
             
             {/* Live System Time */}
             <div className="hidden xl:flex flex-col items-end text-right px-2.5 py-1 rounded-xl bg-slate-50 border border-slate-200/70">
@@ -228,9 +257,11 @@ export default function TopNavbar({
                       <span className={`text-[9px] font-bold uppercase tracking-wider font-mono px-1 rounded ${
                         currentUser.role === "admin" 
                           ? "bg-red-100 text-red-700" 
+                          : currentUser.role === "directivo"
+                          ? "bg-amber-100 text-amber-800"
                           : "bg-blue-100 text-blue-700"
                       }`}>
-                        {currentUser.role === "admin" ? "Admin PIP" : "Docente"}
+                        {currentUser.role === "admin" ? "Admin PIP" : currentUser.role === "directivo" ? "Directivo" : "Docente"}
                       </span>
                       {currentUser.dni && (
                         <span className="text-[9px] text-slate-400 font-mono hidden sm:inline">

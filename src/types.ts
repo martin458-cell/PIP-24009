@@ -304,7 +304,7 @@ export function formatHoraAip(h: number): string {
   return match ? match.label : `${h}° Hora Pedagógica`;
 }
 
-// Security & Authentication Types
+// Security, Authentication & Annual School Year Types
 export type UserRole = "admin" | "docente" | "directivo";
 
 export interface AuthUser {
@@ -318,21 +318,94 @@ export interface AuthUser {
   especialidad?: string;
   grado?: string;
   seccion?: string;
-  authMethod: "google" | "institutional_cred";
+  isEducacionFisica?: boolean;
+  authMethod: "google";
   loginAt: string;
 }
 
 export interface SecurityConfig {
   id: string; // 'seguridad'
-  adminUsername: string; // default: "admin"
-  adminPassword: string; // default: "AIP24009"
-  institutionalPin: string; // default: "AIP24009"
-  docenteAccessPin?: string; // Clave opcional separada para acceso docente
-  whitelistedEmails: string[];
-  allowOnlyWhitelistedGoogle: boolean;
   adminEmail: string;
+  sessionTimeoutMinutes: number; // Inactivity auto-logout (default: 30 min, 0 = disabled)
+  requireSecondaryPinForArchiveUnlock: boolean;
+  secondaryPinHash?: string; // Salted PBKDF2-SHA256 hash (never plaintext)
+  secondaryPinSalt?: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface GestionEscolar {
+  anio: number; // e.g. 2026, 2027, 2028
+  nombre: string; // e.g. "Gestión Escolar 2027"
+  denominacionOficial: string;
+  estado: "activa" | "cerrada" | "planificada";
+  soloLectura: boolean; // True for archived years like 2026 to prevent accidental edits
+  createdAt: string;
   updatedAt: string;
 }
+
+export interface GestionActivaConfig {
+  id: string; // 'gestion_activa'
+  anioActivo: number; // Default 2027
+  aniosDisponibles: number[]; // e.g. [2026, 2027]
+  aniosArchivados: number[]; // e.g. [2026]
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface AccesoAutorizado {
+  email: string; // Lowercase normalized Gmail / institutional email (also document ID)
+  role: UserRole;
+  docenteDni?: string; // 8-digit DNI when role === 'docente'
+  docenteNombre?: string;
+  isEducacionFisica?: boolean;
+  activo: boolean;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface SolicitudAcceso {
+  uid: string; // Firebase Auth UID (also document ID)
+  email: string;
+  displayName: string;
+  photoURL?: string;
+  dniSolicitado?: string;
+  mensaje?: string;
+  estado: "pendiente" | "aprobada" | "rechazada";
+  createdAt: string;
+  reviewedAt?: string;
+  reviewedBy?: string;
+}
+
+export type AuditEventType =
+  | "LOGIN_SUCCESS"
+  | "LOGIN_DENIED"
+  | "LOGOUT"
+  | "SESSION_TIMEOUT"
+  | "ACCESS_GRANTED"
+  | "ACCESS_REVOKED"
+  | "ACCESS_REQUESTED"
+  | "SECURITY_CONFIG_UPDATED"
+  | "GESTION_CREATED"
+  | "GESTION_SWITCHED"
+  | "GESTION_ARCHIVE_TOGGLED"
+  | "DOCENTE_SAVED"
+  | "DOCENTE_DELETED"
+  | "DOCENTES_COPIED_YEAR"
+  | "RECORD_DELETED";
+
+export interface AuditLogEntry {
+  id: string;
+  eventType: AuditEventType;
+  actorUid: string;
+  actorEmail: string;
+  actorRole: string;
+  targetPath: string;
+  details: string;
+  anioGestion: number;
+  createdAt: string;
+}
+
 
 // =========================================================================
 // TIPOS Y CONSTANTES PARA EL MÓDULO DE BIBLIOTECA ESCOLAR (LIBROS & TABLETAS)

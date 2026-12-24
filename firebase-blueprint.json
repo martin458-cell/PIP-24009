@@ -2,495 +2,331 @@
   "entities": {
     "Docente": {
       "title": "Docente",
-      "description": "Ficha de datos oficiales del personal docente de la institución I.E.P.M. N° 24009 Túpac Amaru II",
+      "description": "Ficha oficial del personal docente de la I.E.P.M. N° 24009 Túpac Amaru II por gestión anual",
       "type": "object",
       "properties": {
-        "dni": {
-          "type": "string",
-          "description": "Número de DNI de 8 dígitos, identificador único"
-        },
-        "apellidosNombres": {
-          "type": "string",
-          "description": "Apellidos y nombres completos separados por coma"
-        },
-        "grado": {
-          "type": "string",
-          "description": "Grado académico asignado"
-        },
-        "seccion": {
-          "type": "string",
-          "description": "Sección o aula física asignada"
-        },
-        "correo": {
-          "type": "string",
-          "description": "Correo electrónico de contacto"
-        },
-        "celular": {
-          "type": "string",
-          "description": "Número de celular de 9 dígitos"
-        },
-        "fechaNacimiento": {
-          "type": "string",
-          "description": "Fecha de nacimiento en formato YYYY-MM-DD"
-        },
-        "especialidad": {
-          "type": "string",
-          "description": "Especialidad pedagógica principal"
-        },
-        "condicion": {
-          "type": "string",
-          "description": "Condición laboral del docente (Nombrado, Contratado, Designado, Encargado)",
-          "enum": ["Nombrado", "Contratado", "Designado", "Encargado"]
-        },
-        "escala": {
-          "type": "string",
-          "description": "Escala Magisterial (I al VIII o Sin Escala)",
-          "enum": ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "Sin Escala"]
-        },
-        "jornadaLaboral": {
-          "type": "number",
-          "description": "Jornada Laboral en horas (30 o 40)"
-        }
+        "dni": { "type": "string", "minLength": 8, "maxLength": 8, "pattern": "^[0-9]{8}$" },
+        "apellidosNombres": { "type": "string", "minLength": 5, "maxLength": 120 },
+        "grado": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "seccion": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "correo": { "type": "string", "minLength": 5, "maxLength": 100 },
+        "celular": { "type": "string", "minLength": 9, "maxLength": 9, "pattern": "^9[0-9]{8}$" },
+        "fechaNacimiento": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "especialidad": { "type": "string", "minLength": 3, "maxLength": 100 },
+        "condicion": { "type": "string", "enum": ["Nombrado", "Contratado", "Designado", "Encargado"] },
+        "escala": { "type": "string", "enum": ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "Sin Escala"] },
+        "jornadaLaboral": { "type": "number" }
       },
-      "required": ["dni", "apellidosNombres", "grado", "seccion", "correo", "celular", "fechaNacimiento", "especialidad", "condicion", "escala", "jornadaLaboral"]
+      "required": ["dni", "apellidosNombres", "grado", "seccion", "correo", "celular", "fechaNacimiento", "especialidad"]
     },
     "RegistroAip": {
       "title": "RegistroAip",
-      "description": "Registro de ingreso de docentes al Aula de Innovación Pedagógica (AIP)",
+      "description": "Registro de sesiones en el Aula de Innovación Pedagógica (AIP)",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "description": "Identificador único generado por Firestore"
-        },
-        "docenteDni": {
-          "type": "string",
-          "description": "DNI del docente que registra ingreso"
-        },
-        "docenteNombre": {
-          "type": "string",
-          "description": "Nombre completo del docente"
-        },
-        "fecha": {
-          "type": "string",
-          "description": "Fecha en formato YYYY-MM-DD"
-        },
-        "hora": {
-          "type": "number",
-          "description": "Hora pedagógica del 1 al 6"
-        },
-        "area": {
-          "type": "string",
-          "description": "Área de docencia que trabajará"
-        },
-        "tema": {
-          "type": "string",
-          "description": "Tema de la sesión de aprendizaje"
-        },
-        "recurso": {
-          "type": "string",
-          "description": "Recurso que usó (por ejemplo: laptops, proyector)"
-        },
-        "presentoSesion": {
-          "type": "boolean",
-          "description": "Si presentó sesión de aprendizaje o no"
-        },
-        "grado": {
-          "type": "string",
-          "description": "Grado con el que trabaja"
-        },
-        "seccion": {
-          "type": "string",
-          "description": "Sección con la que trabaja"
-        },
-        "estudiantesAsistentes": {
-          "type": "number",
-          "description": "Número de estudiantes asistentes de la sesión"
-        },
-        "observacion": {
-          "type": "string",
-          "description": "Observaciones adicionales"
-        },
-        "createdAt": {
-          "type": "string",
-          "description": "Timestamp de creación"
-        }
+        "id": { "type": "string", "minLength": 6, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "docenteDni": { "type": "string", "pattern": "^[0-9]{8}$" },
+        "docenteNombre": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "fecha": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "hora": { "type": "number" },
+        "area": { "type": "string", "minLength": 3, "maxLength": 60 },
+        "tema": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "recurso": { "type": "string", "maxLength": 300 },
+        "presentoSesion": { "type": "boolean" },
+        "grado": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "seccion": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "estudiantesAsistentes": { "type": "number" },
+        "observacion": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "maxLength": 40 }
       },
       "required": ["id", "docenteDni", "docenteNombre", "fecha", "hora", "area", "tema", "recurso", "presentoSesion", "grado", "seccion", "estudiantesAsistentes", "observacion", "createdAt"]
     },
-    "FechaEspecial": {
-      "title": "FechaEspecial",
-      "description": "Fechas especiales, feriados o jornadas de gestión donde no se realizan actividades en el AIP para justificar la no asistencia del docente",
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string",
-          "description": "Identificador único de la fecha especial"
-        },
-        "fecha": {
-          "type": "string",
-          "description": "Fecha en formato YYYY-MM-DD"
-        },
-        "titulo": {
-          "type": "string",
-          "description": "Denominación de la fecha especial o motivo"
-        },
-        "tipo": {
-          "type": "string",
-          "description": "Tipo de fecha especial (Feriado, Semana de Gestión, Actividad Institucional, Mantenimiento AIP, etc.)"
-        },
-        "sinActividadAip": {
-          "type": "boolean",
-          "description": "Indica si se suspenden las actividades en el AIP"
-        },
-        "motivoJustificacion": {
-          "type": "string",
-          "description": "Texto oficial de justificación para la no asistencia docente al AIP"
-        },
-        "activo": {
-          "type": "boolean",
-          "description": "Estado activo/inactivo de la fecha especial"
-        },
-        "turno": {
-          "type": "string",
-          "description": "Turno afectado (ambos, mañana, tarde)"
-        },
-        "docentesAfectados": {
-          "type": "string",
-          "description": "Docentes exonerados o justificados"
-        },
-        "createdAt": {
-          "type": "string",
-          "description": "Timestamp de registro"
-        }
-      },
-      "required": ["id", "fecha", "titulo", "tipo", "sinActividadAip", "motivoJustificacion", "activo"]
-    },
-    "ConfiguracionSeguridad": {
-      "title": "ConfiguracionSeguridad",
-      "description": "Configuración institucional de acceso, lista blanca y credenciales del AIP",
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string",
-          "description": "Identificador de la configuración (seguridad)"
-        },
-        "adminUsername": {
-          "type": "string",
-          "description": "Usuario único de acceso administrativo para el PIP"
-        },
-        "adminPassword": {
-          "type": "string",
-          "description": "Contraseña de acceso administrativo para el PIP"
-        },
-        "institutionalPin": {
-          "type": "string",
-          "description": "Clave institucional de acceso AIP"
-        },
-        "whitelistedEmails": {
-          "type": "array",
-          "description": "Lista de correos autorizados para ingreso institucional"
-        },
-        "allowOnlyWhitelistedGoogle": {
-          "type": "boolean",
-          "description": "Si está activo, sólo correos autorizados pueden entrar vía Google"
-        },
-        "adminEmail": {
-          "type": "string",
-          "description": "Correo del administrador principal PIP"
-        },
-        "updatedAt": {
-          "type": "string",
-          "description": "Timestamp de última modificación"
-        }
-      },
-      "required": ["id", "institutionalPin", "whitelistedEmails", "adminEmail"]
-    },
     "RegistroBiblioteca": {
       "title": "RegistroBiblioteca",
-      "description": "Registro de uso de biblioteca escolar, libros físicos, tabletas MINEDU y préstamos pedagógicos",
+      "description": "Registro de préstamos de libros físicos y tabletas MINEDU en Biblioteca Escolar",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "description": "Identificador único generado por Firestore"
-        },
-        "docenteDni": {
-          "type": "string",
-          "description": "DNI del docente que solicita o hace uso del recurso"
-        },
-        "docenteNombre": {
-          "type": "string",
-          "description": "Nombre completo del docente"
-        },
-        "fecha": {
-          "type": "string",
-          "description": "Fecha en formato YYYY-MM-DD"
-        },
-        "horarioId": {
-          "type": "string",
-          "description": "Identificador del bloque de horario"
-        },
-        "horarioTexto": {
-          "type": "string",
-          "description": "Texto descriptivo del horario y horas pedagógicas"
-        },
-        "grado": {
-          "type": "string",
-          "description": "Grado de los estudiantes"
-        },
-        "seccion": {
-          "type": "string",
-          "description": "Sección atendida"
-        },
-        "estudiantesAsistentes": {
-          "type": "number",
-          "description": "Cantidad de estudiantes participantes"
-        },
-        "area": {
-          "type": "string",
-          "description": "Área curricular o propósito pedagógico"
-        },
-        "actividadProposito": {
-          "type": "string",
-          "description": "Propósito de la actividad de lectura o uso de tabletas"
-        },
-        "tipoRecurso": {
-          "type": "string",
-          "description": "Tipo de recurso: libro, tableta o ambos",
-          "enum": ["libro", "tableta", "ambos"]
-        },
-        "modalidad": {
-          "type": "string",
-          "description": "Uso en sala, préstamo a aula o domicilio",
-          "enum": ["sala", "aula", "prestamo_domicilio"]
-        },
-        "estadoDevolucion": {
-          "type": "string",
-          "description": "Estado de devolución: devuelto, en_uso u observado",
-          "enum": ["devuelto", "en_uso", "observado"]
-        },
-        "observaciones": {
-          "type": "string",
-          "description": "Observaciones generales del préstamo o sesión"
-        },
-        "createdAt": {
-          "type": "string",
-          "description": "Timestamp de creación"
-        }
+        "id": { "type": "string", "minLength": 6, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "docenteDni": { "type": "string", "maxLength": 20 },
+        "docenteNombre": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "fecha": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "horarioId": { "type": "string", "maxLength": 40 },
+        "horarioTexto": { "type": "string", "maxLength": 120 },
+        "horaInicio": { "type": "string", "maxLength": 20 },
+        "horaFin": { "type": "string", "maxLength": 20 },
+        "grado": { "type": "string", "maxLength": 40 },
+        "seccion": { "type": "string", "maxLength": 40 },
+        "estudiantesAsistentes": { "type": "number" },
+        "area": { "type": "string", "maxLength": 80 },
+        "actividadProposito": { "type": "string", "maxLength": 400 },
+        "tipoRecurso": { "type": "string", "enum": ["libro", "tableta", "ambos"] },
+        "librosDetalle": { "type": "object" },
+        "tabletasDetalle": { "type": "object" },
+        "modalidad": { "type": "string", "enum": ["sala", "aula", "prestamo_domicilio"] },
+        "estadoDevolucion": { "type": "string", "enum": ["devuelto", "en_uso", "observado"] },
+        "fechaHoraDevolucion": { "type": "string", "maxLength": 40 },
+        "condicionDevolucion": { "type": "string", "maxLength": 250 },
+        "obraPlanLector": { "type": "string", "maxLength": 180 },
+        "responsableEntrega": { "type": "string", "maxLength": 120 },
+        "observaciones": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "maxLength": 40 }
       },
       "required": ["id", "docenteDni", "docenteNombre", "fecha", "horarioTexto", "tipoRecurso", "modalidad", "estadoDevolucion", "createdAt"]
     },
     "LibroStock": {
       "title": "LibroStock",
-      "description": "Inventario de libros físicos en stock en la biblioteca escolar",
+      "description": "Inventario institucional permanente de libros físicos en biblioteca escolar",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "description": "Identificador único en Firestore"
-        },
-        "codigo": {
-          "type": "string",
-          "description": "Código patrimonial o signatura topográfica"
-        },
-        "titulo": {
-          "type": "string",
-          "description": "Título de la obra o texto escolar"
-        },
-        "autor": {
-          "type": "string",
-          "description": "Autor principal o entidad editorial"
-        },
-        "editorial": {
-          "type": "string",
-          "description": "Editorial o sello de publicación"
-        },
-        "categoria": {
-          "type": "string",
-          "description": "Categoría o género temático del libro"
-        },
-        "gradoSugerido": {
-          "type": "string",
-          "description": "Grado académico sugerido (1° al 6° o Todos)"
-        },
-        "cantidadTotal": {
-          "type": "number",
-          "description": "Cantidad total de ejemplares en stock"
-        },
-        "cantidadDisponible": {
-          "type": "number",
-          "description": "Cantidad de ejemplares disponibles"
-        },
-        "ubicacion": {
-          "type": "string",
-          "description": "Ubicación en estante, repisa o pabellón"
-        },
-        "estadoFisico": {
-          "type": "string",
-          "description": "Estado de conservación física",
-          "enum": ["Excelente", "Bueno", "Regular", "En reparación"]
-        },
-        "esPlanLector": {
-          "type": "boolean",
-          "description": "Si pertenece al Plan Lector institucional"
-        },
-        "observaciones": {
-          "type": "string",
-          "description": "Observaciones adicionales"
-        },
-        "createdAt": {
-          "type": "string",
-          "description": "Timestamp de registro"
-        }
+        "id": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "codigo": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "titulo": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "autor": { "type": "string", "maxLength": 160 },
+        "editorial": { "type": "string", "maxLength": 120 },
+        "categoria": { "type": "string", "maxLength": 100 },
+        "gradoSugerido": { "type": "string", "maxLength": 60 },
+        "cantidadTotal": { "type": "number" },
+        "cantidadDisponible": { "type": "number" },
+        "ubicacion": { "type": "string", "maxLength": 100 },
+        "estadoFisico": { "type": "string", "enum": ["Excelente", "Bueno", "Regular", "En reparación"] },
+        "esPlanLector": { "type": "boolean" },
+        "isbn": { "type": "string", "maxLength": 40 },
+        "observaciones": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
       },
       "required": ["id", "codigo", "titulo", "autor", "categoria", "cantidadTotal", "cantidadDisponible", "ubicacion", "estadoFisico", "createdAt"]
     },
-    "FichaTrayectoria": {
-      "title": "FichaTrayectoria",
-      "description": "Ficha de Trayectoria Educativa del Estudiante (Anexo N.° 3 - MINEDU) vinculada al docente tutor de aula",
+    "FechaEspecial": {
+      "title": "FechaEspecial",
+      "description": "Calendario de feriados, semanas de gestión y justificaciones AIP por gestión anual",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "description": "Identificador único del documento en Firestore",
-          "maxLength": 128
-        },
-        "studentId": {
-          "type": "string",
-          "description": "Identificador interno de la ficha del estudiante",
-          "maxLength": 80
-        },
-        "docenteDni": {
-          "type": "string",
-          "description": "DNI de 8 dígitos del docente tutor propietario del aula",
-          "pattern": "^[0-9]{8}$"
-        },
-        "docenteNombre": {
-          "type": "string",
-          "description": "Nombre del docente tutor",
-          "maxLength": 140
-        },
-        "grado": {
-          "type": "string",
-          "description": "Grado cursado del aula",
-          "maxLength": 60
-        },
-        "seccion": {
-          "type": "string",
-          "description": "Sección asignada",
-          "maxLength": 40
-        },
-        "anio": {
-          "type": "string",
-          "description": "Año escolar informado",
-          "maxLength": 10
-        },
-        "nombres": {
-          "type": "string",
-          "description": "Apellidos y nombres del estudiante",
-          "maxLength": 160
-        },
-        "porcentajeAvance": {
-          "type": "number",
-          "description": "Porcentaje de completitud de la ficha (0 a 100)"
-        },
-        "tieneImportadosPendientes": {
-          "type": "boolean",
-          "description": "Indica si existen campos importados desde PDF SIAGIE pendientes de revisión"
-        },
-        "updatedByRole": {
-          "type": "string",
-          "description": "Rol que realizó la última edición",
-          "enum": ["tutor", "ef_primaria", "admin"]
-        },
-        "fichaData": {
-          "type": "object",
-          "description": "Estructura completa de secciones I a VIII, áreas curriculares y datos de apoyo de la ficha Anexo N.° 3"
-        },
-        "createdAt": {
-          "type": "string",
-          "description": "Fecha ISO de creación",
-          "maxLength": 40
-        },
-        "updatedAt": {
-          "type": "string",
-          "description": "Fecha ISO de última actualización",
-          "maxLength": 40
-        }
+        "id": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fecha": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "fechaFin": { "type": "string", "maxLength": 10 },
+        "esRango": { "type": "boolean" },
+        "diasRango": { "type": "number" },
+        "titulo": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "tipo": { "type": "string", "maxLength": 60 },
+        "sinActividadAip": { "type": "boolean" },
+        "motivoJustificacion": { "type": "string", "maxLength": 1000 },
+        "activo": { "type": "boolean" },
+        "turno": { "type": "string", "enum": ["ambos", "mañana", "tarde"] },
+        "docentesAfectados": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "fecha", "titulo", "tipo", "sinActividadAip", "motivoJustificacion", "activo"]
+    },
+    "FichaTrayectoria": {
+      "title": "FichaTrayectoria",
+      "description": "Ficha de Trayectoria Educativa del Estudiante (Anexo N.° 3 - MINEDU)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 6, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "docenteDni": { "type": "string", "pattern": "^[0-9]{8}$" },
+        "docenteNombre": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "grado": { "type": "string", "maxLength": 60 },
+        "seccion": { "type": "string", "maxLength": 40 },
+        "anio": { "type": "string", "maxLength": 10 },
+        "nombres": { "type": "string", "maxLength": 160 },
+        "porcentajeAvance": { "type": "number" },
+        "tieneImportadosPendientes": { "type": "boolean" },
+        "updatedByRole": { "type": "string", "enum": ["tutor", "ef_primaria", "admin"] },
+        "fichaData": { "type": "object" },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
       },
       "required": ["id", "studentId", "docenteDni", "docenteNombre", "grado", "seccion", "anio", "nombres", "porcentajeAvance", "tieneImportadosPendientes", "updatedByRole", "fichaData", "createdAt", "updatedAt"]
     },
     "TrayectoriaAula": {
       "title": "TrayectoriaAula",
-      "description": "Configuración institucional y de membrete del Anexo N.° 3 por docente",
+      "description": "Configuración de membrete institucional y directorio de aula (sin PII privado) para Anexo N.° 3",
       "type": "object",
       "properties": {
-        "docenteDni": {
-          "type": "string",
-          "description": "DNI de 8 dígitos del docente",
-          "pattern": "^[0-9]{8}$"
-        },
-        "docenteNombre": {
-          "type": "string",
-          "description": "Nombre del docente",
-          "maxLength": 140
-        },
-        "grado": {
-          "type": "string",
-          "description": "Grado asignado",
-          "maxLength": 60
-        },
-        "seccion": {
-          "type": "string",
-          "description": "Sección asignada",
-          "maxLength": 40
-        },
-        "instConfig": {
-          "type": "object",
-          "description": "Datos de membrete, EIB y firmas del aula para exportación A4"
-        },
-        "updatedAt": {
-          "type": "string",
-          "description": "Fecha ISO de última modificación",
-          "maxLength": 40
-        }
+        "docenteDni": { "type": "string", "pattern": "^[0-9]{8}$" },
+        "docenteNombre": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "grado": { "type": "string", "maxLength": 60 },
+        "seccion": { "type": "string", "maxLength": 40 },
+        "instConfig": { "type": "object" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
       },
       "required": ["docenteDni", "docenteNombre", "grado", "seccion", "instConfig", "updatedAt"]
+    },
+    "GestionEscolar": {
+      "title": "GestionEscolar",
+      "description": "Metadatos y estado de archivo de cada año escolar (2026 histórico, 2027 activo, etc.)",
+      "type": "object",
+      "properties": {
+        "anio": { "type": "number" },
+        "nombre": { "type": "string", "minLength": 4, "maxLength": 100 },
+        "denominacionOficial": { "type": "string", "maxLength": 220 },
+        "estado": { "type": "string", "enum": ["activa", "cerrada", "planificada"] },
+        "soloLectura": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["anio", "nombre", "denominacionOficial", "estado", "soloLectura", "createdAt", "updatedAt"]
+    },
+    "ConfiguracionSeguridad": {
+      "title": "ConfiguracionSeguridad",
+      "description": "Políticas de seguridad de sesión y PIN secundario con hash PBKDF2-SHA256 (acceso exclusivo Admin)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 40 },
+        "adminEmail": { "type": "string", "maxLength": 120 },
+        "sessionTimeoutMinutes": { "type": "number" },
+        "requireSecondaryPinForArchiveUnlock": { "type": "boolean" },
+        "secondaryPinHash": { "type": "string", "maxLength": 128 },
+        "secondaryPinSalt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 40 },
+        "updatedBy": { "type": "string", "maxLength": 120 }
+      },
+      "required": ["id", "adminEmail", "sessionTimeoutMinutes", "requireSecondaryPinForArchiveUnlock", "updatedAt"]
+    },
+    "GestionActivaConfig": {
+      "title": "GestionActivaConfig",
+      "description": "Configuración de gestión escolar activa y años disponibles/archivados",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 40 },
+        "anioActivo": { "type": "number" },
+        "aniosDisponibles": { "type": "array" },
+        "aniosArchivados": { "type": "array" },
+        "updatedAt": { "type": "string", "maxLength": 40 },
+        "updatedBy": { "type": "string", "maxLength": 120 }
+      },
+      "required": ["id", "anioActivo", "aniosDisponibles", "aniosArchivados", "updatedAt"]
+    },
+    "AccesoAutorizado": {
+      "title": "AccesoAutorizado",
+      "description": "Registro RBAC por correo electrónico verificado de Google (admin, directivo, docente)",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "minLength": 5, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "directivo", "docente"] },
+        "docenteDni": { "type": "string", "maxLength": 8 },
+        "docenteNombre": { "type": "string", "maxLength": 140 },
+        "isEducacionFisica": { "type": "boolean" },
+        "activo": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 40 },
+        "updatedBy": { "type": "string", "maxLength": 120 }
+      },
+      "required": ["email", "role", "activo", "updatedAt"]
+    },
+    "SolicitudAcceso": {
+      "title": "SolicitudAcceso",
+      "description": "Solicitudes de vinculación de docentes autenticados con Google pendientes de aprobación",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 6, "maxLength": 128 },
+        "email": { "type": "string", "minLength": 5, "maxLength": 120 },
+        "displayName": { "type": "string", "maxLength": 140 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "dniSolicitado": { "type": "string", "maxLength": 8 },
+        "mensaje": { "type": "string", "maxLength": 300 },
+        "estado": { "type": "string", "enum": ["pendiente", "aprobada", "rechazada"] },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "reviewedAt": { "type": "string", "maxLength": 40 },
+        "reviewedBy": { "type": "string", "maxLength": 120 }
+      },
+      "required": ["uid", "email", "displayName", "estado", "createdAt"]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Registro inmutable (append-only) de eventos de seguridad y operaciones administrativas",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 6, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventType": { "type": "string", "maxLength": 60 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 120 },
+        "actorRole": { "type": "string", "maxLength": 30 },
+        "targetPath": { "type": "string", "maxLength": 180 },
+        "details": { "type": "string", "maxLength": 350 },
+        "anioGestion": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "eventType", "actorUid", "actorEmail", "actorRole", "targetPath", "details", "anioGestion", "createdAt"]
     }
   },
   "firestore": {
-    "docentes/{docenteId}": {
-      "schema": "Docente",
-      "description": "Colección global de docentes de la IEPM 24009"
+    "accesos_autorizados/{emailKey}": {
+      "schema": "AccesoAutorizado",
+      "description": "Control de acceso basado en roles por correo electrónico verificado"
     },
-    "registros_aip/{registroId}": {
-      "schema": "RegistroAip",
-      "description": "Colección global de registros de ingreso al Aula de Innovación Pedagógica (AIP)"
+    "solicitudes_acceso/{requestUid}": {
+      "schema": "SolicitudAcceso",
+      "description": "Solicitudes de acceso docente pendientes de aprobación del administrador"
     },
-    "registros_biblioteca/{registroId}": {
-      "schema": "RegistroBiblioteca",
-      "description": "Colección global de registros de biblioteca escolar (libros físicos y tabletas)"
+    "auditoria_seguridad/{logId}": {
+      "schema": "AuditLogEntry",
+      "description": "Bitácora inmutable de eventos de seguridad y cambios críticos"
+    },
+    "configuracion_sistema/seguridad": {
+      "schema": "ConfiguracionSeguridad",
+      "description": "Políticas de seguridad institucionales (exclusivo Administrador)"
+    },
+    "configuracion_sistema/gestion_activa": {
+      "schema": "GestionActivaConfig",
+      "description": "Año escolar activo, años disponibles y años archivados"
     },
     "libros_stock/{libroId}": {
       "schema": "LibroStock",
-      "description": "Colección de libros físicos en stock y catálogo bibliográfico de la I.E."
+      "description": "Inventario bibliográfico permanente compartido entre gestiones"
+    },
+    "gestiones/{yearId}": {
+      "schema": "GestionEscolar",
+      "description": "Metadatos de cada gestión anual (2026, 2027, 2028...)"
+    },
+    "docentes/{docenteId}": {
+      "schema": "Docente",
+      "description": "Histórico 2026: Padrón de docentes (preservado intacto)"
+    },
+    "registros_aip/{registroId}": {
+      "schema": "RegistroAip",
+      "description": "Histórico 2026: Sesiones del Aula de Innovación Pedagógica"
+    },
+    "registros_biblioteca/{registroId}": {
+      "schema": "RegistroBiblioteca",
+      "description": "Histórico 2026: Préstamos de libros y tabletas"
     },
     "fechas_especiales/{fechaId}": {
       "schema": "FechaEspecial",
-      "description": "Colección global de fechas especiales y justificaciones de inasistencia en AIP"
-    },
-    "configuracion_sistema/{configId}": {
-      "schema": "ConfiguracionSeguridad",
-      "description": "Parámetros institucionales de seguridad y control de acceso AIP"
+      "description": "Histórico 2026: Fechas especiales y justificaciones AIP"
     },
     "fichas_trayectoria/{fichaId}": {
       "schema": "FichaTrayectoria",
-      "description": "Fichas de Trayectoria Educativa (Anexo N.° 3) de estudiantes, organizadas por docente tutor"
+      "description": "Histórico 2026: Fichas de Trayectoria Educativa (Anexo N.° 3)"
     },
     "trayectoria_aulas/{docenteDni}": {
       "schema": "TrayectoriaAula",
-      "description": "Configuración de membrete institucional, EIB y firmas por aula/docente"
+      "description": "Histórico 2026: Configuración de aula para Anexo N.° 3"
+    },
+    "gestiones/{yearId}/docentes/{docenteId}": {
+      "schema": "Docente",
+      "description": "Gestión 2027+: Padrón de docentes aislado por año escolar"
+    },
+    "gestiones/{yearId}/registros_aip/{registroId}": {
+      "schema": "RegistroAip",
+      "description": "Gestión 2027+: Sesiones AIP aisladas por año escolar"
+    },
+    "gestiones/{yearId}/registros_biblioteca/{registroId}": {
+      "schema": "RegistroBiblioteca",
+      "description": "Gestión 2027+: Préstamos de biblioteca aislados por año escolar"
+    },
+    "gestiones/{yearId}/fechas_especiales/{fechaId}": {
+      "schema": "FechaEspecial",
+      "description": "Gestión 2027+: Calendario de fechas especiales aislado por año escolar"
+    },
+    "gestiones/{yearId}/fichas_trayectoria/{fichaId}": {
+      "schema": "FichaTrayectoria",
+      "description": "Gestión 2027+: Fichas de Trayectoria Educativa aisladas por año escolar"
+    },
+    "gestiones/{yearId}/trayectoria_aulas/{docenteDni}": {
+      "schema": "TrayectoriaAula",
+      "description": "Gestión 2027+: Configuración de aula para Anexo N.° 3 aislada por año escolar"
     }
   }
 }

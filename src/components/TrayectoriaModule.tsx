@@ -33,10 +33,13 @@ import { SCHOOL_LOGO_PNG_BASE64 } from "../assets/schoolLogo";
 
 interface TrayectoriaModuleProps {
   docentes: Docente[];
+  aulasDirectory?: TrayectoriaAulaConfig[];
   fichas: FichaTrayectoriaDoc[];
   fichasLoaded: boolean;
   fichasError?: string | null;
   currentUser: AuthUser;
+  selectedYear: number;
+  isReadOnlyYear: boolean;
   onNotify?: (text: string, type?: "success" | "info" | "error") => void;
 }
 
@@ -150,20 +153,63 @@ function hasPendingSiagie(student: Record<string, unknown>): boolean {
 
 export default function TrayectoriaModule({
   docentes,
+  aulasDirectory = [],
   fichas,
   fichasLoaded,
   fichasError,
   currentUser,
+  selectedYear,
+  isReadOnlyYear,
   onNotify
 }: TrayectoriaModuleProps) {
   const isAdmin = currentUser.role === "admin" || currentUser.role === "directivo";
   const isEfUser =
-    currentUser.role === "docente" && isEducacionFisicaDocente(currentUser.especialidad);
+    currentUser.role === "docente" &&
+    (currentUser.isEducacionFisica === true || isEducacionFisicaDocente(currentUser.especialidad));
   const isTutorUser = currentUser.role === "docente" && !isEfUser;
+
+  // Build PII-safe effective classroom directory:
+  // Admin/Directivo use full docentes; Ed. Física uses non-PII aulasDirectory + ficha metadata
+  const effectiveDocentes = useMemo<Docente[]>(() => {
+    const byDni = new Map<string, Docente>();
+    docentes.forEach((d) => byDni.set(d.dni, d));
+
+    if (isEfUser) {
+      aulasDirectory.forEach((a) => {
+        if (!byDni.has(a.docenteDni)) {
+          byDni.set(a.docenteDni, {
+            dni: a.docenteDni,
+            apellidosNombres: a.docenteNombre || `Aula ${a.grado}`,
+            grado: a.grado || "Primaria",
+            seccion: a.seccion || "",
+            correo: "",
+            celular: "",
+            fechaNacimiento: "",
+            especialidad: "Educación Primaria"
+          });
+        }
+      });
+      fichas.forEach((f) => {
+        if (f.docenteDni && !byDni.has(f.docenteDni)) {
+          byDni.set(f.docenteDni, {
+            dni: f.docenteDni,
+            apellidosNombres: f.docenteNombre || `Aula ${f.grado}`,
+            grado: f.grado || "Primaria",
+            seccion: f.seccion || "",
+            correo: "",
+            celular: "",
+            fechaNacimiento: "",
+            especialidad: "Educación Primaria"
+          });
+        }
+      });
+    }
+    return Array.from(byDni.values());
+  }, [docentes, aulasDirectory, fichas, isEfUser]);
 
   // Classroom teachers sorted cleanly by grade then section then name
   const sortedDocentes = useMemo(() => {
-    return [...docentes].sort((a, b) => {
+    return [...effectiveDocentes].sort((a, b) => {
       const aNon = isNonClassroomRole(a) ? 1 : 0;
       const bNon = isNonClassroomRole(b) ? 1 : 0;
       if (aNon !== bNon) return aNon - bNon;
@@ -173,7 +219,7 @@ export default function TrayectoriaModule({
       if (sCmp !== 0) return sCmp;
       return (a.apellidosNombres || "").localeCompare(b.apellidosNombres || "", "es");
     });
-  }, [docentes]);
+  }, [effectiveDocentes]);
 
   const classroomDocentes = useMemo(() => {
     const withRoom = sortedDocentes.filter((d) => !isNonClassroomRole(d));
@@ -227,7 +273,7 @@ export default function TrayectoriaModule({
 
   const activeDocente = useMemo<Docente | null>(() => {
     if (!selectedDocenteDni) return null;
-    const found = docentes.find((d) => d.dni === selectedDocenteDni);
+    const found = effectiveDocentes.find((d) => d.dni === selectedDocenteDni);
     if (found) return found;
     if (isTutorUser && currentUser.dni === selectedDocenteDni) {
       return {
@@ -242,7 +288,7 @@ export default function TrayectoriaModule({
       };
     }
     return null;
-  }, [selectedDocenteDni, docentes, isTutorUser, currentUser]);
+  }, [selectedDocenteDni, effectiveDocentes, isTutorUser, currentUser]);
 
   // Group fichas by teacher DNI for fast lookup and KPI calculation
   const fichasByDocente = useMemo(() => {
@@ -265,7 +311,7 @@ export default function TrayectoriaModule({
     activeTeacherFichasRef.current = activeTeacherFichas;
   }, [activeTeacherFichas]);
 
-  // Subscribe to selected teacher's aula institutional config
+  // Subscribe to selected teacher's aula institutional config (year-scoped)
   useEffect(() => {
     if (!activeDocente) {
       setAulaConfig(null);
@@ -274,6 +320,7 @@ export default function TrayectoriaModule({
     }
     const targetDni = activeDocente.dni;
     setAulaLoadedForDni(null);
+    hydratedKeyRef.current = null;
     const unsub = subscribeTrayectoriaAula(
       targetDni,
       (cfg) => {
@@ -283,10 +330,11 @@ export default function TrayectoriaModule({
       () => {
         setAulaConfig(null);
         setAulaLoadedForDni(targetDni);
-      }
+      },
+      selectedYear
     );
     return () => unsub();
-  }, [activeDocente?.dni]);
+  }, [activeDocente?.dni, selectedYear]);
 
   // Reset iframe readiness when leaving workspace view
   useEffect(() => {
@@ -317,7 +365,7 @@ export default function TrayectoriaModule({
     if (!activeDocente || !iframeReady || !fichasLoaded) return;
     if (aulaLoadedForDni !== activeDocente.dni) return;
 
-    const hydrationKey = `${activeDocente.dni}::${workspaceMode}::${reloadToken}`;
+    const hydrationKey = `${selectedYear}::${isReadOnlyYear ? "ro" : "rw"}::${activeDocente.dni}::${workspaceMode}::${reloadToken}`;
     if (hydratedKeyRef.current === hydrationKey) return;
 
     const defaults = buildDefaultInstConfig(activeDocente, workspaceMode);
@@ -347,13 +395,17 @@ export default function TrayectoriaModule({
     postToEngine("ANEXO3_INIT_SPACE", {
       inst: mergedInst,
       students: studentsPayload,
-      areaOnlyId: workspaceMode === "ef_primaria" ? "educacion_fisica" : null
+      areaOnlyId: workspaceMode === "ef_primaria" ? "educacion_fisica" : null,
+      readOnly: isReadOnlyYear,
+      year: selectedYear
     });
 
     hydratedKeyRef.current = hydrationKey;
     setSyncStatus({
       state: "saved",
-      label: `${studentsPayload.length} ${studentsPayload.length === 1 ? "ficha" : "fichas"} en nube`
+      label: isReadOnlyYear
+        ? `Histórico ${selectedYear} (${studentsPayload.length} fichas · Solo lectura)`
+        : `${studentsPayload.length} ${studentsPayload.length === 1 ? "ficha" : "fichas"} en nube (${selectedYear})`
     });
   }, [
     activeDocente,
@@ -365,6 +417,8 @@ export default function TrayectoriaModule({
     reloadToken,
     isEfUser,
     currentUser.displayName,
+    selectedYear,
+    isReadOnlyYear,
     postToEngine
   ]);
 
@@ -385,6 +439,14 @@ export default function TrayectoriaModule({
       if (!activeDocente) return;
 
       if (msg.type === "ANEXO3_SYNC_STUDENTS") {
+        if (isReadOnlyYear) {
+          postToEngine("ANEXO3_SYNC_ACK", {
+            ok: false,
+            error: `El año ${selectedYear} está en modo histórico de solo lectura.`
+          });
+          onNotify?.(`Modo histórico ${selectedYear}: no se permiten modificaciones.`, "info");
+          return;
+        }
         const payload = (msg.payload || {}) as {
           upserted?: Array<{ student: Record<string, unknown>; porcentajeAvance?: number }>;
           deletedIds?: string[];
@@ -419,7 +481,7 @@ export default function TrayectoriaModule({
               docenteNombre: (activeDocente.apellidosNombres || "Docente").slice(0, 140),
               grado: String(rawStudent.grado || activeDocente.grado || "").slice(0, 60),
               seccion: (activeDocente.seccion || "").slice(0, 40),
-              anio: String(rawStudent.anio || "2027").slice(0, 10),
+              anio: String(rawStudent.anio || selectedYear).slice(0, 10),
               nombres: String(rawStudent.nombres || "Estudiante sin nombre").slice(0, 160),
               porcentajeAvance: pct,
               tieneImportadosPendientes: hasPendingSiagie(rawStudent),
@@ -431,14 +493,14 @@ export default function TrayectoriaModule({
               createdAt: existing?.createdAt || nowIso,
               updatedAt: nowIso
             };
-            ops.push(saveFichaTrayectoriaToFirebase(fichaDoc));
+            ops.push(saveFichaTrayectoriaToFirebase(fichaDoc, selectedYear));
           }
 
           for (const delId of deletedIds) {
             const cleanDelId = sanitizeStudentId(delId);
             const existing = existingMap.get(String(delId)) || existingMap.get(cleanDelId);
             const docId = existing ? existing.id : buildFichaDocId(activeDocente.dni, cleanDelId);
-            ops.push(deleteFichaTrayectoriaFromFirebase(docId));
+            ops.push(deleteFichaTrayectoriaFromFirebase(docId, selectedYear));
           }
 
           await Promise.all(ops);
@@ -458,6 +520,13 @@ export default function TrayectoriaModule({
       }
 
       if (msg.type === "ANEXO3_SYNC_AREA") {
+        if (isReadOnlyYear) {
+          postToEngine("ANEXO3_SYNC_ACK", {
+            ok: false,
+            error: `El año ${selectedYear} está en modo histórico de solo lectura.`
+          });
+          return;
+        }
         const payload = (msg.payload || {}) as {
           areaId?: string;
           updates?: Array<{
@@ -489,7 +558,8 @@ export default function TrayectoriaModule({
               u.areaId || payload.areaId || "educacion_fisica",
               u.areaData || {},
               pct,
-              nowIso
+              nowIso,
+              selectedYear
             );
           });
           await Promise.all(ops);
@@ -509,6 +579,7 @@ export default function TrayectoriaModule({
       }
 
       if (msg.type === "ANEXO3_SYNC_INST") {
+        if (isReadOnlyYear) return;
         // Avoid overwriting classroom tutor metadata when an Ed. Física specialist is visiting
         if (workspaceMode === "ef_primaria" && isEfUser) return;
 
@@ -524,7 +595,7 @@ export default function TrayectoriaModule({
           updatedAt: nowIso
         };
         try {
-          await saveTrayectoriaAulaToFirebase(aulaDoc);
+          await saveTrayectoriaAulaToFirebase(aulaDoc, selectedYear);
           const timeLabel = new Date().toLocaleTimeString("es-PE", {
             hour: "2-digit",
             minute: "2-digit"
@@ -540,7 +611,7 @@ export default function TrayectoriaModule({
 
     window.addEventListener("message", handleMessage);
     return () => window.removeEventListener("message", handleMessage);
-  }, [activeDocente, isAdmin, isEfUser, workspaceMode, postToEngine, onNotify]);
+  }, [activeDocente, isAdmin, isEfUser, workspaceMode, selectedYear, isReadOnlyYear, postToEngine, onNotify]);
 
   // Admin supervision metrics & filtered teacher rows
   const uniqueGrades = useMemo(() => {
@@ -637,7 +708,7 @@ export default function TrayectoriaModule({
         <div className="bg-white rounded-2xl border border-slate-200 p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="min-w-0">
             <p className="text-[11px] font-mono font-bold uppercase tracking-wider text-slate-500">
-              Anexo N.° 3 · Norma Técnica Año Escolar 2027 · MINEDU Perú
+              Anexo N.° 3 · Norma Técnica Año Escolar {selectedYear} · MINEDU Perú
             </p>
             <h2 className="text-xl font-black text-slate-900 mt-0.5 tracking-tight">
               Ficha de Trayectoria Educativa por Docente
@@ -1008,7 +1079,7 @@ export default function TrayectoriaModule({
                 {activeDocente?.seccion && activeDocente.seccion !== "No aplica"
                   ? ` "${activeDocente.seccion}"`
                   : ""}{" "}
-                · DNI {activeDocente?.dni || currentUser.dni} · Anexo N.° 3 (2027)
+                · DNI {activeDocente?.dni || currentUser.dni} · Anexo N.° 3 ({selectedYear})
               </p>
             </div>
           )}
@@ -1039,15 +1110,17 @@ export default function TrayectoriaModule({
             </span>
           </div>
 
-          <button
-            type="button"
-            onClick={() => postToEngine("ANEXO3_FORCE_FLUSH")}
-            title="Forzar guardado inmediato en la nube"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <Save className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">Guardar ahora</span>
-          </button>
+          {!isReadOnlyYear && (
+            <button
+              type="button"
+              onClick={() => postToEngine("ANEXO3_FORCE_FLUSH")}
+              title="Forzar guardado inmediato en la nube"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Guardar ahora</span>
+            </button>
+          )}
 
           <button
             type="button"

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { RegistroAip, Docente } from "../types";
 import { X, FileText, Download, Calendar, Info, CheckCircle, RefreshCw, User, Filter, Award } from "lucide-react";
 import { jsPDF } from "jspdf";
@@ -11,6 +11,7 @@ interface AipPdfReportModalProps {
   registros: RegistroAip[];
   docentes?: Docente[];
   initialDocenteDni?: string;
+  defaultYear?: number;
 }
 
 const MESES_LIST = [
@@ -28,7 +29,7 @@ const MESES_LIST = [
   { value: "11", label: "Diciembre" },
 ];
 
-const ANOS_LIST = ["2026", "2025", "2027"];
+const ANOS_LIST = ["2027", "2026", "2028", "2025"];
 
 interface DayRecord {
   fechaString: string; // YYYY-MM-DD
@@ -48,13 +49,18 @@ export default function AipPdfReportModal({
   onClose, 
   registros,
   docentes = [],
-  initialDocenteDni = "ALL"
+  initialDocenteDni = "ALL",
+  defaultYear = 2027
 }: AipPdfReportModalProps) {
   const [selectedMonth, setSelectedMonth] = useState<string>(String(new Date().getMonth()));
-  const [selectedYear, setSelectedYear] = useState<string>("2026");
+  const [selectedYear, setSelectedYear] = useState<string>(String(defaultYear));
   const [selectedDocenteDni, setSelectedDocenteDni] = useState<string>(initialDocenteDni);
   const [selectedWeekFilter, setSelectedWeekFilter] = useState<string>("ALL");
   const [isGenerating, setIsGenerating] = useState(false);
+
+  useEffect(() => {
+    setSelectedYear(String(defaultYear));
+  }, [defaultYear]);
 
   if (!isOpen) return null;
 
@@ -378,7 +384,7 @@ export default function AipPdfReportModal({
 
       doc.save(fileName);
     } catch (e) {
-      alert("Error al compilar el PDF: " + (e instanceof Error ? e.message : String(e)));
+      console.error("Error al compilar el PDF:", e);
     } finally {
       setIsGenerating(false);
     }

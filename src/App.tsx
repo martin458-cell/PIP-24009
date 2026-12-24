@@ -1,34 +1,55 @@
-import { useState, useEffect } from "react";
-import { Docente, RegistroAip, RegistroBiblioteca, LibroStock, SystemModule, DEFAULT_MODULES, ActiveTabType, FechaEspecial, AuthUser, SecurityConfig, FichaTrayectoriaDoc } from "./types";
-import { INITIAL_DOCENTES } from "./initialData";
-import { INITIAL_FECHAS_ESPECIALES } from "./initialSpecialDates";
-import { 
-  subscribeDocentes, 
-  saveDocenteToFirebase, 
-  deleteDocenteFromFirebase, 
+import { useState, useEffect, useRef, useMemo } from "react";
+import { User as FirebaseUser } from "firebase/auth";
+import {
+  Docente,
+  RegistroAip,
+  RegistroBiblioteca,
+  LibroStock,
+  SystemModule,
+  DEFAULT_MODULES,
+  ActiveTabType,
+  FechaEspecial,
+  AuthUser,
+  SecurityConfig,
+  FichaTrayectoriaDoc,
+  TrayectoriaAulaConfig,
+  GestionActivaConfig,
+  GestionEscolar
+} from "./types";
+import {
+  DEFAULT_ACTIVE_YEAR,
+  DEFAULT_GESTION_ACTIVA,
+  DEFAULT_SECURITY_CONFIG,
+  LEGACY_ARCHIVE_YEAR,
+  auth,
+  onAuthStateChanged,
+  signOutFirebase,
+  resolveFirebaseAuthorization,
   testConnection,
+  subscribeDocentes,
+  subscribeOwnDocente,
+  saveDocenteToFirebase,
+  deleteDocenteFromFirebase,
+  syncDocenteAccessRecord,
   subscribeRegistrosAip,
   saveRegistroAipToFirebase,
   deleteRegistroAipFromFirebase,
   subscribeRegistrosBiblioteca,
   saveRegistroBibliotecaToFirebase,
   deleteRegistroBibliotecaFromFirebase,
-  INITIAL_BIBLIOTECA_RECORDS,
   subscribeLibrosStock,
   saveLibroStockToFirebase,
   deleteLibroStockFromFirebase,
-  INITIAL_LIBROS_STOCK,
   subscribeFechasEspeciales,
   saveFechaEspecialToFirebase,
   deleteFechaEspecialFromFirebase,
   subscribeSecurityConfig,
-  DEFAULT_SECURITY_CONFIG,
-  signOutFirebase,
-  onAuthStateChanged,
-  auth,
-  evaluateGoogleAuthorization,
+  subscribeGestionActiva,
+  subscribeGestiones,
   subscribeAllFichasTrayectoria,
-  subscribeFichasTrayectoriaByDocente
+  subscribeFichasTrayectoriaByDocente,
+  subscribeAllTrayectoriaAulas,
+  recordAuditEvent
 } from "./firebase";
 import TopNavbar from "./components/TopNavbar";
 import Sidebar from "./components/Sidebar";
@@ -50,79 +71,98 @@ import BibliotecaModule from "./components/BibliotecaModule";
 import TrayectoriaModule from "./components/TrayectoriaModule";
 import LoginScreen from "./components/LoginScreen";
 import SecurityAccessModal from "./components/SecurityAccessModal";
+import GestionEscolarModal from "./components/GestionEscolarModal";
 import { SCHOOL_LOGO_PATH } from "./assets/schoolLogo";
-import { 
-  Bell, 
-  HelpCircle, 
-  School, 
-  BookOpen, 
-  ChevronRight, 
-  CheckCircle, 
-  Info, 
-  AlertTriangle, 
-  Monitor, 
-  Users, 
-  LayoutDashboard, 
-  Library, 
-  PlusCircle, 
-  ArrowRight, 
-  Clock, 
-  ShieldCheck, 
-  Edit2, 
-  Upload, 
+import {
+  HelpCircle,
+  School,
+  BookOpen,
+  ChevronRight,
+  CheckCircle,
+  Info,
+  AlertTriangle,
+  Monitor,
+  Users,
+  PlusCircle,
+  ShieldCheck,
   FileText,
-  Boxes,
   Home,
   Layers,
-  Sparkles,
   Calendar,
   Activity,
-  Award,
   FileSpreadsheet,
-  GraduationCap
+  GraduationCap,
+  Archive,
+  Lock
 } from "lucide-react";
+
+function buildStandardPeruHolidaysForYear(year: number): FechaEspecial[] {
+  const y = String(year);
+  const now = new Date().toISOString();
+  const base: Array<{ mmdd: string; titulo: string; motivo: string }> = [
+    { mmdd: "01-01", titulo: "Año Nuevo", motivo: "Feriado nacional calendario (D.L. N° 713)." },
+    { mmdd: "05-01", titulo: "Día del Trabajo", motivo: "Feriado nacional calendario (D.L. N° 713)." },
+    { mmdd: "06-07", titulo: "Batalla de Arica y Día de la Bandera", motivo: "Feriado nacional oficial según Ley N° 31788." },
+    { mmdd: "06-29", titulo: "Día de San Pedro y San Pablo", motivo: "Feriado nacional calendario (D.L. N° 713)." },
+    { mmdd: "07-23", titulo: "Día de la Fuerza Aérea del Perú", motivo: "Feriado nacional oficial según Ley N° 31822." },
+    { mmdd: "07-28", titulo: "Fiestas Patrias - Proclamación de la Independencia", motivo: "Feriado nacional calendario por Fiestas Patrias." },
+    { mmdd: "07-29", titulo: "Fiestas Patrias - Gran Parada Militar", motivo: "Feriado nacional calendario por Fiestas Patrias." },
+    { mmdd: "08-06", titulo: "Batalla de Junín", motivo: "Feriado nacional oficial según Ley N° 31530." },
+    { mmdd: "08-30", titulo: "Santa Rosa de Lima", motivo: "Feriado nacional calendario (D.L. N° 713)." },
+    { mmdd: "10-08", titulo: "Combate de Angamos", motivo: "Feriado nacional calendario (D.L. N° 713)." },
+    { mmdd: "11-01", titulo: "Día de Todos los Santos", motivo: "Feriado nacional calendario (D.L. N° 713)." },
+    { mmdd: "12-08", titulo: "Inmaculada Concepción", motivo: "Feriado nacional calendario (D.L. N° 713)." },
+    { mmdd: "12-09", titulo: "Batalla de Ayacucho", motivo: "Feriado nacional oficial según Ley N° 31381." },
+    { mmdd: "12-25", titulo: "Navidad", motivo: "Feriado nacional calendario (D.L. N° 713)." }
+  ];
+
+  return base.map((item) => ({
+    id: `feriado-${y}-${item.mmdd}`,
+    fecha: `${y}-${item.mmdd}`,
+    titulo: item.titulo,
+    tipo: "Feriado Calendario",
+    sinActividadAip: true,
+    motivoJustificacion: `${item.motivo} Justifica la no asistencia de docentes y estudiantes al AIP.`,
+    activo: true,
+    turno: "ambos",
+    docentesAfectados: "Todos los docentes",
+    createdAt: now
+  }));
+}
 
 export default function App() {
   // Navigation State
-  const [activeTab, setActiveTab] = useState<ActiveTabType>(() => {
-    try {
-      const saved = localStorage.getItem("iepm_auth_user");
-      if (saved) {
-        const parsed = JSON.parse(saved) as AuthUser;
-        if (parsed?.role === "docente") return "trayectoria";
-      }
-    } catch (e) {}
-    return "dashboard";
-  });
+  const [activeTab, setActiveTab] = useState<ActiveTabType>("dashboard");
   const [docenteSubTab, setDocenteSubTab] = useState<"directorio" | "registro" | "excel">("directorio");
   const [aipSubTab, setAipSubTab] = useState<"historial" | "registro">("historial");
 
   // System Modules
-  const [modules] = useState<SystemModule[]>(() => {
-    try {
-      localStorage.setItem("iepm_system_modules", JSON.stringify(DEFAULT_MODULES));
-    } catch (e) {
-      console.warn("Could not save modules locally:", e);
-    }
-    return DEFAULT_MODULES;
-  });
+  const [modules] = useState<SystemModule[]>(DEFAULT_MODULES);
 
   // Mobile and Global Modals
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isDesktopSidebarCollapsed, setIsDesktopSidebarCollapsed] = useState(false);
   const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false);
   const [isPdfModalOpen, setIsPdfModalOpen] = useState(false);
+  const [isSecurityModalOpen, setIsSecurityModalOpen] = useState(false);
+  const [isGestionModalOpen, setIsGestionModalOpen] = useState(false);
 
-  // Main Data Source States
+  // Annual School Management (Gestión Escolar 2027 Active + Histórico 2026 Preserved)
+  const [selectedYear, setSelectedYear] = useState<number>(DEFAULT_ACTIVE_YEAR);
+  const [gestionActiva, setGestionActiva] = useState<GestionActivaConfig>(DEFAULT_GESTION_ACTIVA);
+  const [gestionesMap, setGestionesMap] = useState<Record<number, GestionEscolar>>({});
+
+  // Main Data Source States (Year-Scoped when applicable, NEVER auto-seeded)
   const [docentes, setDocentes] = useState<Docente[]>([]);
+  const [aulasDirectory, setAulasDirectory] = useState<TrayectoriaAulaConfig[]>([]);
   const [registros, setRegistros] = useState<RegistroAip[]>([]);
   const [bibliotecaRegistros, setBibliotecaRegistros] = useState<RegistroBiblioteca[]>([]);
-  const [librosStock, setLibrosStock] = useState<LibroStock[]>(INITIAL_LIBROS_STOCK);
+  const [librosStock, setLibrosStock] = useState<LibroStock[]>([]);
   const [fechasEspeciales, setFechasEspeciales] = useState<FechaEspecial[]>([]);
   const [fichasTrayectoria, setFichasTrayectoria] = useState<FichaTrayectoriaDoc[]>([]);
   const [fichasTrayectoriaLoaded, setFichasTrayectoriaLoaded] = useState(false);
   const [fichasTrayectoriaError, setFichasTrayectoriaError] = useState<string | null>(null);
-  
+
   // View/Edit Modal States
   const [selectedDocenteForFicha, setSelectedDocenteForFicha] = useState<Docente | null>(null);
   const [editingDocente, setEditingDocente] = useState<Docente | null>(null);
@@ -134,19 +174,18 @@ export default function App() {
     type: "success" | "info" | "error";
   } | null>(null);
 
-  // Authentication & Security State
-  const [currentUser, setCurrentUser] = useState<AuthUser | null>(() => {
-    try {
-      const saved = localStorage.getItem("iepm_auth_user");
-      if (saved) return JSON.parse(saved);
-    } catch (e) {
-      console.warn("Could not parse saved user:", e);
-    }
-    return null;
-  });
+  // Cryptographically Verified Authentication State (strictly Firebase Auth — NO localStorage auth bypass)
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [isCheckingAuth, setIsCheckingAuth] = useState<boolean>(true);
+  const [pendingFirebaseUser, setPendingFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [authRejectionReason, setAuthRejectionReason] = useState<string | null>(null);
+  const [canRequestAccess, setCanRequestAccess] = useState<boolean>(false);
+  const [authRetryNonce, setAuthRetryNonce] = useState<number>(0);
 
   const [securityConfig, setSecurityConfig] = useState<SecurityConfig>(DEFAULT_SECURITY_CONFIG);
-  const [isSecurityModalOpen, setIsSecurityModalOpen] = useState(false);
+
+  // Track which UID already logged LOGIN_SUCCESS in this session
+  const loggedLoginUidRef = useRef<string | null>(null);
 
   // Custom Confirmation Modal state
   const [confirmConfig, setConfirmConfig] = useState<{
@@ -157,138 +196,153 @@ export default function App() {
     onConfirm: () => void | Promise<void>;
   } | null>(null);
 
-  // Persistent Hydration with Firebase Real-time Sync
+  const showToast = (text: string, type: "success" | "info" | "error" = "success") => {
+    setToast({ text, type });
+    setTimeout(() => {
+      setToast(null);
+    }, 4500);
+  };
+
+  // Clear any legacy localStorage auth state once on mount
   useEffect(() => {
+    try {
+      localStorage.removeItem("iepm_auth_user");
+    } catch {
+      // ignore storage errors
+    }
     testConnection();
+  }, []);
 
-    // Subscribe to Security Configuration in Firestore
-    const unsubscribeSecurity = subscribeSecurityConfig((cfg) => {
-      setSecurityConfig(cfg);
-    });
+  // Compute read-only status for the currently viewed school year
+  const isReadOnlyYear = useMemo(() => {
+    const yearDoc = gestionesMap[selectedYear];
+    const archivedInConfig = gestionActiva.aniosArchivados.includes(selectedYear);
 
-    // Firebase Auth State Listener
-    const unsubscribeAuth = onAuthStateChanged(auth, (fbUser) => {
-      if (fbUser) {
-        const authEval = evaluateGoogleAuthorization(
-          {
-            uid: fbUser.uid,
-            email: fbUser.email,
-            displayName: fbUser.displayName,
-            photoURL: fbUser.photoURL
-          },
-          docentes,
-          securityConfig
-        );
-        if (authEval.isAuthorized && authEval.authUser) {
-          setCurrentUser(authEval.authUser);
-          try {
-            localStorage.setItem("iepm_auth_user", JSON.stringify(authEval.authUser));
-          } catch (e) {}
-        }
+    // Non-admins can NEVER modify the 2026 legacy archive (also enforced in firestore.rules)
+    if (currentUser?.role !== "admin" && selectedYear === LEGACY_ARCHIVE_YEAR) {
+      return true;
+    }
+
+    if (yearDoc) {
+      return yearDoc.soloLectura === true;
+    }
+    return archivedInConfig;
+  }, [gestionesMap, gestionActiva.aniosArchivados, selectedYear, currentUser?.role]);
+
+  // 1. Firebase Auth State Listener (Single Source of Truth)
+  useEffect(() => {
+    let isCancelled = false;
+
+    const unsubscribeAuth = onAuthStateChanged(auth, async (fbUser) => {
+      if (!fbUser) {
+        if (isCancelled) return;
+        loggedLoginUidRef.current = null;
+        setCurrentUser(null);
+        setPendingFirebaseUser(null);
+        setAuthRejectionReason(null);
+        setCanRequestAccess(false);
+        setIsCheckingAuth(false);
+        return;
       }
-    });
 
-    // Subscribe to teachers changes in Firestore
-    const unsubscribeDocentes = subscribeDocentes(async (list) => {
-      const hasSeeded = localStorage.getItem("iepm_firebase_seeded");
-      if (list.length === 0 && !hasSeeded) {
-        try {
-          const savePromises = INITIAL_DOCENTES.map((d) => saveDocenteToFirebase(d));
-          await Promise.all(savePromises);
-          localStorage.setItem("iepm_firebase_seeded", "true");
-          showToast("Datos iniciales de la IEPM cargados con éxito en Firebase.", "success");
-        } catch (e) {
-          console.error("Error seeding Firebase:", e);
-        }
-      } else {
-        setDocentes(list);
-      }
-    }, (error) => {
-      showToast("Error de sincronización con Firestore: " + error.message, "error");
-    });
+      setIsCheckingAuth(true);
+      try {
+        const res = await resolveFirebaseAuthorization(fbUser, DEFAULT_ACTIVE_YEAR);
+        if (isCancelled) return;
 
-    // Subscribe to AIP registers in Firestore
-    const unsubscribeAip = subscribeRegistrosAip((list) => {
-      setRegistros(list);
-    }, (error) => {
-      showToast("Error de sincronización de AIP con Firestore: " + error.message, "error");
-    });
-
-    // Subscribe to Biblioteca Escolar registers in Firestore
-    const unsubscribeBiblioteca = subscribeRegistrosBiblioteca(async (list) => {
-      // Purge any sample/test records from the database
-      const sampleIds = ["bib-2026-001", "bib-2026-002", "bib-2026-003"];
-      const samplesToDelete = list.filter((r) => sampleIds.includes(r.id) || r.id.startsWith("bib-2026-00"));
-      
-      if (samplesToDelete.length > 0) {
-        for (const s of samplesToDelete) {
-          try {
-            await deleteRegistroBibliotecaFromFirebase(s.id);
-          } catch (e) {
-            console.warn("Error borrando registro de muestra:", e);
+        if (res.isAuthorized && res.authUser) {
+          setCurrentUser(res.authUser);
+          setPendingFirebaseUser(null);
+          setAuthRejectionReason(null);
+          setCanRequestAccess(false);
+          if (res.authUser.role === "docente") {
+            setActiveTab((prev) =>
+              ["trayectoria", "aip", "biblioteca", "calendario"].includes(prev) ? prev : "trayectoria"
+            );
           }
+
+          if (loggedLoginUidRef.current !== res.authUser.uid) {
+            loggedLoginUidRef.current = res.authUser.uid;
+            void recordAuditEvent({
+              eventType: "LOGIN_SUCCESS",
+              actorRole: res.authUser.role,
+              targetPath: "auth/google",
+              details: `Inicio de sesión verificado con Google (${res.authUser.role}).`,
+              anioGestion: DEFAULT_ACTIVE_YEAR
+            });
+          }
+        } else {
+          setCurrentUser(null);
+          setPendingFirebaseUser(fbUser);
+          setAuthRejectionReason(
+            res.rejectionReason || "Esta cuenta de Google no está autorizada en el portal institucional."
+          );
+          setCanRequestAccess(Boolean(res.canRequestAccess));
+        }
+      } catch (err) {
+        if (isCancelled) return;
+        console.error("Error verificando autorización:", err);
+        setCurrentUser(null);
+        setPendingFirebaseUser(fbUser);
+        setAuthRejectionReason("No se pudo verificar la autorización en Firebase. Intente nuevamente.");
+        setCanRequestAccess(false);
+      } finally {
+        if (!isCancelled) {
+          setIsCheckingAuth(false);
         }
       }
-
-      // Filter out sample records immediately for UI display
-      const realRecords = list.filter((r) => !sampleIds.includes(r.id) && !r.id.startsWith("bib-2026-00"));
-      setBibliotecaRegistros(realRecords);
-    }, (error) => {
-      showToast("Error de sincronización de Biblioteca con Firestore: " + error.message, "error");
-    });
-
-    // Subscribe to Libros en Stock in Firestore (Inventario oficial)
-    const unsubscribeLibrosStock = subscribeLibrosStock(async (list) => {
-      const hasSeededLibros = localStorage.getItem("iepm_firebase_libros_stock_seeded");
-      if (list.length === 0 && !hasSeededLibros) {
-        try {
-          const savePromises = INITIAL_LIBROS_STOCK.map((l) => saveLibroStockToFirebase(l));
-          await Promise.all(savePromises);
-          localStorage.setItem("iepm_firebase_libros_stock_seeded", "true");
-          showToast("Catálogo inicial de libros en stock cargado en Firestore con éxito.", "success");
-        } catch (e) {
-          console.error("Error seeding Libros Stock:", e);
-        }
-      } else {
-        setLibrosStock(list);
-      }
-    }, (error) => {
-      showToast("Error de sincronización de Libros en Stock con Firestore: " + error.message, "error");
-    });
-
-    // Subscribe to Fechas Especiales in Firestore
-    const unsubscribeFechas = subscribeFechasEspeciales(async (list) => {
-      const hasSeededFechas = localStorage.getItem("iepm_firebase_fechas_seeded");
-      if (list.length === 0 && !hasSeededFechas) {
-        try {
-          const savePromises = INITIAL_FECHAS_ESPECIALES.map((f) => saveFechaEspecialToFirebase(f));
-          await Promise.all(savePromises);
-          localStorage.setItem("iepm_firebase_fechas_seeded", "true");
-          showToast("Calendario oficial 2026 de fechas especiales y justificaciones AIP cargado.", "success");
-        } catch (e) {
-          console.error("Error seeding Fechas Especiales:", e);
-        }
-      } else {
-        setFechasEspeciales(list);
-      }
-    }, (error) => {
-      console.error("Error sincronizando fechas especiales:", error);
     });
 
     return () => {
-      unsubscribeSecurity();
+      isCancelled = true;
       unsubscribeAuth();
-      unsubscribeDocentes();
-      unsubscribeAip();
-      unsubscribeBiblioteca();
-      unsubscribeLibrosStock();
-      unsubscribeFechas();
     };
-  }, []);
+  }, [authRetryNonce]);
 
-  // Subscribe to Fichas de Trayectoria Educativa (scoped by teacher DNI or all for Admin/Ed. Física)
+  // 2. Global Authenticated Subscriptions (Gestión Activa, Gestiones, Libros Stock, Security Config)
   useEffect(() => {
     if (!currentUser) {
+      setLibrosStock([]);
+      setGestionActiva(DEFAULT_GESTION_ACTIVA);
+      setGestionesMap({});
+      setSecurityConfig(DEFAULT_SECURITY_CONFIG);
+      return;
+    }
+
+    const unsubGestionActiva = subscribeGestionActiva((cfg) => {
+      setGestionActiva(cfg);
+    });
+
+    const unsubGestiones = subscribeGestiones((map) => {
+      setGestionesMap(map);
+    });
+
+    const unsubLibrosStock = subscribeLibrosStock(
+      (list) => setLibrosStock(list),
+      (err) => console.warn("Error sincronizando stock de libros:", err.message)
+    );
+
+    const unsubSecurity =
+      currentUser.role === "admin"
+        ? subscribeSecurityConfig((cfg) => setSecurityConfig(cfg))
+        : () => {};
+
+    return () => {
+      unsubGestionActiva();
+      unsubGestiones();
+      unsubLibrosStock();
+      unsubSecurity();
+    };
+  }, [currentUser?.uid, currentUser?.role]);
+
+  // 3. Year-Scoped & Role-Scoped Firestore Subscriptions (ZERO automatic seeding!)
+  useEffect(() => {
+    if (!currentUser) {
+      setDocentes([]);
+      setAulasDirectory([]);
+      setRegistros([]);
+      setBibliotecaRegistros([]);
+      setFechasEspeciales([]);
       setFichasTrayectoria([]);
       setFichasTrayectoriaLoaded(false);
       setFichasTrayectoriaError(null);
@@ -297,12 +351,89 @@ export default function App() {
 
     setFichasTrayectoriaLoaded(false);
     setFichasTrayectoriaError(null);
+    setEditingDocente(null);
+    setEditingRegistro(null);
 
+    const isStaff = currentUser.role === "admin" || currentUser.role === "directivo";
     const isEfDocente =
       currentUser.role === "docente" &&
-      /educaci[oó]n\s*f[ií]sica/i.test(currentUser.especialidad || "");
+      (currentUser.isEducacionFisica === true ||
+        /educaci[oó]n\s*f[ií]sica/i.test(currentUser.especialidad || ""));
 
-    const unsubscribeTrayectoria =
+    // Docentes: Staff sees year directory; Docente reads ONLY their own record (PII isolation)
+    const unsubDocentes = isStaff
+      ? subscribeDocentes(
+          (list) => setDocentes(list),
+          (error) => showToast(`Error sincronizando docentes (${selectedYear}): ${error.message}`, "error"),
+          selectedYear
+        )
+      : currentUser.dni
+      ? subscribeOwnDocente(
+          currentUser.dni,
+          (own) => {
+            if (own) {
+              setDocentes([own]);
+            } else {
+              // Fallback synthetic own record from verified AuthUser so forms work cleanly even in 2027 before teacher profile is copied
+              setDocentes([
+                {
+                  dni: currentUser.dni || "",
+                  apellidosNombres: currentUser.displayName,
+                  grado: currentUser.grado || "Primaria",
+                  seccion: currentUser.seccion || "A",
+                  correo: currentUser.email,
+                  celular: "",
+                  fechaNacimiento: "",
+                  especialidad: currentUser.especialidad || "Educación Primaria"
+                }
+              ]);
+            }
+          },
+          () => setDocentes([]),
+          selectedYear
+        )
+      : (() => {
+          setDocentes([]);
+          return () => {};
+        })();
+
+    // PII-safe classroom directory for Ed. Física teachers
+    const unsubAulas = isEfDocente
+      ? subscribeAllTrayectoriaAulas(
+          (list) => setAulasDirectory(list),
+          () => setAulasDirectory([]),
+          selectedYear
+        )
+      : (() => {
+          setAulasDirectory([]);
+          return () => {};
+        })();
+
+    // AIP records: Staff sees all for year; Docente sees own sessions
+    const unsubAip = subscribeRegistrosAip(
+      (list) => setRegistros(list),
+      (error) => showToast(`Error sincronizando AIP (${selectedYear}): ${error.message}`, "error"),
+      selectedYear,
+      !isStaff ? currentUser.dni : undefined
+    );
+
+    // Biblioteca records: Staff sees all for year; Docente sees own loans
+    const unsubBiblioteca = subscribeRegistrosBiblioteca(
+      (list) => setBibliotecaRegistros(list),
+      (error) => showToast(`Error sincronizando Biblioteca (${selectedYear}): ${error.message}`, "error"),
+      selectedYear,
+      !isStaff ? currentUser.dni : undefined
+    );
+
+    // Special Dates for selected year
+    const unsubFechas = subscribeFechasEspeciales(
+      (list) => setFechasEspeciales(list),
+      (error) => console.warn(`Error sincronizando fechas especiales (${selectedYear}):`, error.message),
+      selectedYear
+    );
+
+    // Fichas de Trayectoria Educativa for selected year
+    const unsubTrayectoria =
       currentUser.role === "docente" && currentUser.dni && !isEfDocente
         ? subscribeFichasTrayectoriaByDocente(
             currentUser.dni,
@@ -313,7 +444,8 @@ export default function App() {
             (err) => {
               setFichasTrayectoriaError(err.message);
               setFichasTrayectoriaLoaded(true);
-            }
+            },
+            selectedYear
           )
         : subscribeAllFichasTrayectoria(
             (list) => {
@@ -323,13 +455,67 @@ export default function App() {
             (err) => {
               setFichasTrayectoriaError(err.message);
               setFichasTrayectoriaLoaded(true);
-            }
+            },
+            selectedYear
           );
 
     return () => {
-      unsubscribeTrayectoria();
+      unsubDocentes();
+      unsubAulas();
+      unsubAip();
+      unsubBiblioteca();
+      unsubFechas();
+      unsubTrayectoria();
     };
-  }, [currentUser?.uid, currentUser?.role, currentUser?.dni, currentUser?.especialidad]);
+  }, [
+    currentUser?.uid,
+    currentUser?.role,
+    currentUser?.dni,
+    currentUser?.isEducacionFisica,
+    currentUser?.especialidad,
+    selectedYear
+  ]);
+
+  // 4. Inactivity Auto-Logout Timer (enforces securityConfig.sessionTimeoutMinutes)
+  useEffect(() => {
+    if (!currentUser) return;
+    const timeoutMin = Number(securityConfig.sessionTimeoutMinutes) || 0;
+    if (timeoutMin <= 0) return;
+
+    const timeoutMs = timeoutMin * 60 * 1000;
+    let timerId: ReturnType<typeof setTimeout>;
+
+    const triggerTimeout = async () => {
+      void recordAuditEvent({
+        eventType: "SESSION_TIMEOUT",
+        actorRole: currentUser.role,
+        targetPath: "auth/session",
+        details: `Cierre automático de sesión tras ${timeoutMin} minutos de inactividad.`,
+        anioGestion: selectedYear
+      });
+      try {
+        await signOutFirebase();
+      } catch {
+        // ignore
+      }
+      setCurrentUser(null);
+      showToast(`Sesión cerrada automáticamente por ${timeoutMin} min de inactividad.`, "info");
+    };
+
+    const resetTimer = () => {
+      clearTimeout(timerId);
+      timerId = setTimeout(triggerTimeout, timeoutMs);
+    };
+
+    const events: Array<keyof WindowEventMap> = ["mousemove", "keydown", "click", "touchstart", "scroll"];
+    events.forEach((ev) => window.addEventListener(ev, resetTimer, { passive: true }));
+    resetTimer();
+
+    return () => {
+      clearTimeout(timerId);
+      events.forEach((ev) => window.removeEventListener(ev, resetTimer));
+    };
+  }, [currentUser, securityConfig.sessionTimeoutMinutes, selectedYear]);
 
   // Lock body scroll on small screens when mobile sidebar drawer is open
   useEffect(() => {
@@ -343,24 +529,39 @@ export default function App() {
     };
   }, [isSidebarOpen]);
 
-  const showToast = (text: string, type: "success" | "info" | "error" = "success") => {
-    setToast({ text, type });
-    setTimeout(() => {
-      setToast(null);
-    }, 4000);
+  // Helper guard for read-only historical year
+  const guardReadOnly = (): boolean => {
+    if (!isReadOnlyYear) return false;
+    showToast(
+      `El año escolar ${selectedYear} está en modo histórico (solo lectura). Cambie a Gestión ${gestionActiva.anioActivo} para registrar o modificar datos.`,
+      "info"
+    );
+    return true;
   };
 
-  // Add or update handler for Docentes
+  // Add or update handler for Docentes (year-scoped + auto-sync verified email access)
   const handleAddOrUpdate = async (docenteToSave: Docente) => {
+    if (guardReadOnly()) return;
     const isEditingMode = docentes.some((d) => d.dni === docenteToSave.dni);
 
     try {
-      await saveDocenteToFirebase(docenteToSave);
+      await saveDocenteToFirebase(docenteToSave, selectedYear);
+      if (currentUser?.role === "admin" && docenteToSave.correo?.trim()) {
+        await syncDocenteAccessRecord(docenteToSave);
+      }
+      void recordAuditEvent({
+        eventType: "DOCENTE_SAVED",
+        actorRole: currentUser?.role || "admin",
+        targetPath: `docentes/${docenteToSave.dni}`,
+        details: `${isEditingMode ? "Actualizó" : "Registró"} docente ${docenteToSave.apellidosNombres} (DNI ${docenteToSave.dni}) en Gestión ${selectedYear}.`,
+        anioGestion: selectedYear
+      });
+
       if (isEditingMode) {
-        showToast(`Docente ${docenteToSave.apellidosNombres} actualizado con éxito.`, "success");
+        showToast(`Docente ${docenteToSave.apellidosNombres} actualizado en Gestión ${selectedYear}.`, "success");
         setEditingDocente(null);
       } else {
-        showToast(`Docente ${docenteToSave.apellidosNombres} registrado con éxito en la institución.`, "success");
+        showToast(`Docente ${docenteToSave.apellidosNombres} registrado en Gestión ${selectedYear}.`, "success");
       }
       setActiveTab("docentes");
       setDocenteSubTab("directorio");
@@ -369,28 +570,43 @@ export default function App() {
     }
   };
 
-  // Bulk upload save handler
+  // Bulk upload save handler (year-scoped)
   const handleBulkUpload = async (importedDocentes: Docente[]) => {
+    if (guardReadOnly()) return;
     try {
-      showToast(`Iniciando importación masiva de ${importedDocentes.length} docentes...`, "info");
-      const promises = importedDocentes.map((docente) => saveDocenteToFirebase(docente));
-      await Promise.all(promises);
-      showToast(`¡Se importaron ${importedDocentes.length} docentes exitosamente!`, "success");
+      showToast(`Iniciando importación de ${importedDocentes.length} docentes en Gestión ${selectedYear}...`, "info");
+      await Promise.all(
+        importedDocentes.map(async (docente) => {
+          await saveDocenteToFirebase(docente, selectedYear);
+          if (currentUser?.role === "admin" && docente.correo?.trim()) {
+            await syncDocenteAccessRecord(docente);
+          }
+        })
+      );
+      void recordAuditEvent({
+        eventType: "DOCENTE_SAVED",
+        actorRole: currentUser?.role || "admin",
+        targetPath: `gestiones/${selectedYear}/docentes`,
+        details: `Carga masiva de ${importedDocentes.length} docentes en Gestión ${selectedYear}.`,
+        anioGestion: selectedYear
+      });
+      showToast(`¡Se importaron ${importedDocentes.length} docentes en Gestión ${selectedYear}!`, "success");
       setDocenteSubTab("directorio");
     } catch (e) {
       showToast(`Error durante la importación masiva: ${e instanceof Error ? e.message : String(e)}`, "error");
     }
   };
 
-  // Delete handler for Docentes
+  // Delete handler for Docentes (year-scoped)
   const handleDelete = (dni: string) => {
+    if (guardReadOnly()) return;
     const target = docentes.find((d) => d.dni === dni);
     const targetName = target ? target.apellidosNombres : `DNI ${dni}`;
 
     setConfirmConfig({
       isOpen: true,
-      title: "Eliminar Registro de Docente",
-      message: `¿Está seguro que desea eliminar permanentemente al docente "${targetName}" de la base de datos de Firebase? Esta acción no se puede deshacer.`,
+      title: `Eliminar Docente (Gestión ${selectedYear})`,
+      message: `¿Está seguro que desea eliminar al docente "${targetName}" de la Gestión ${selectedYear}? Los registros de otros años históricos no se verán afectados.`,
       confirmText: "Sí, Eliminar",
       onConfirm: async () => {
         if (editingDocente && editingDocente.dni === dni) {
@@ -398,11 +614,15 @@ export default function App() {
         }
 
         try {
-          await deleteDocenteFromFirebase(dni);
-          showToast(
-            `Registro del docente ${target ? target.apellidosNombres : "DNI " + dni} removido de Firebase.`, 
-            "info"
-          );
+          await deleteDocenteFromFirebase(dni, selectedYear);
+          void recordAuditEvent({
+            eventType: "DOCENTE_DELETED",
+            actorRole: currentUser?.role || "admin",
+            targetPath: `docentes/${dni}`,
+            details: `Eliminó docente ${targetName} (DNI ${dni}) de Gestión ${selectedYear}.`,
+            anioGestion: selectedYear
+          });
+          showToast(`Docente ${targetName} removido de Gestión ${selectedYear}.`, "info");
         } catch (e) {
           showToast(`Error al eliminar de Firebase: ${e instanceof Error ? e.message : String(e)}`, "error");
         }
@@ -411,17 +631,18 @@ export default function App() {
     });
   };
 
-  // AIP Add or update handler
+  // AIP Add or update handler (year-scoped)
   const handleAipAddOrUpdate = async (registroToSave: RegistroAip) => {
+    if (guardReadOnly()) return;
     const isEditingMode = registros.some((r) => r.id === registroToSave.id);
 
     try {
-      await saveRegistroAipToFirebase(registroToSave);
+      await saveRegistroAipToFirebase(registroToSave, selectedYear);
       if (isEditingMode) {
-        showToast(`Registro de AIP de "${registroToSave.docenteNombre}" actualizado con éxito.`, "success");
+        showToast(`Registro de AIP de "${registroToSave.docenteNombre}" actualizado (${selectedYear}).`, "success");
         setEditingRegistro(null);
       } else {
-        showToast(`Ingreso al AIP registrado con éxito para "${registroToSave.docenteNombre}".`, "success");
+        showToast(`Ingreso al AIP registrado para "${registroToSave.docenteNombre}" (${selectedYear}).`, "success");
       }
       setActiveTab("aip");
       setAipSubTab("historial");
@@ -430,15 +651,16 @@ export default function App() {
     }
   };
 
-  // AIP Delete handler
+  // AIP Delete handler (year-scoped)
   const handleAipDelete = (id: string) => {
+    if (guardReadOnly()) return;
     const target = registros.find((r) => r.id === id);
     const targetName = target ? target.docenteNombre : `ID ${id}`;
 
     setConfirmConfig({
       isOpen: true,
-      title: "Eliminar Entrada del AIP",
-      message: `¿Está seguro que desea eliminar permanentemente el registro de sesión al AIP de "${targetName}"? Esta acción no se puede deshacer.`,
+      title: `Eliminar Entrada del AIP (${selectedYear})`,
+      message: `¿Está seguro que desea eliminar permanentemente el registro de sesión al AIP de "${targetName}"?`,
       confirmText: "Sí, Eliminar de Firebase",
       onConfirm: async () => {
         if (editingRegistro && editingRegistro.id === id) {
@@ -446,8 +668,15 @@ export default function App() {
         }
 
         try {
-          await deleteRegistroAipFromFirebase(id);
-          showToast(`Registro de ingreso AIP eliminado con éxito.`, "info");
+          await deleteRegistroAipFromFirebase(id, selectedYear);
+          void recordAuditEvent({
+            eventType: "RECORD_DELETED",
+            actorRole: currentUser?.role || "docente",
+            targetPath: `registros_aip/${id}`,
+            details: `Eliminó sesión AIP (${id}) de ${targetName} en Gestión ${selectedYear}.`,
+            anioGestion: selectedYear
+          });
+          showToast("Registro de ingreso AIP eliminado con éxito.", "info");
         } catch (e) {
           showToast(`Error al eliminar registro AIP: ${e instanceof Error ? e.message : String(e)}`, "error");
         }
@@ -456,68 +685,92 @@ export default function App() {
     });
   };
 
-  // Biblioteca Add or update handler
+  // Biblioteca Add or update handler (year-scoped)
   const handleSaveRegistroBiblioteca = async (registroToSave: RegistroBiblioteca) => {
+    if (guardReadOnly()) return;
     try {
-      await saveRegistroBibliotecaToFirebase(registroToSave);
-      showToast(`Registro de biblioteca guardado con éxito en Firebase.`, "success");
+      await saveRegistroBibliotecaToFirebase(registroToSave, selectedYear);
+      showToast(`Registro de biblioteca guardado en Gestión ${selectedYear}.`, "success");
     } catch (e) {
       showToast(`Error al guardar en biblioteca: ${e instanceof Error ? e.message : String(e)}`, "error");
     }
   };
 
-  // Biblioteca Delete handler
+  // Biblioteca Delete handler (year-scoped)
   const handleDeleteRegistroBiblioteca = async (id: string) => {
+    if (guardReadOnly()) return;
     try {
-      await deleteRegistroBibliotecaFromFirebase(id);
-      showToast(`Registro de biblioteca eliminado correctamente.`, "info");
+      await deleteRegistroBibliotecaFromFirebase(id, selectedYear);
+      showToast("Registro de biblioteca eliminado correctamente.", "info");
     } catch (e) {
       showToast(`Error al eliminar en biblioteca: ${e instanceof Error ? e.message : String(e)}`, "error");
     }
   };
 
-  // Libros en Stock (Inventario BD) Handlers
+  // Libros en Stock (Global Physical Inventory) Handlers
   const handleSaveLibroStock = async (libro: LibroStock) => {
     try {
       await saveLibroStockToFirebase(libro);
-      showToast(`Libro "${libro.titulo}" guardado en la base de datos de la biblioteca.`, "success");
+      showToast(`Libro "${libro.titulo}" guardado en el inventario de biblioteca.`, "success");
     } catch (e) {
-      showToast(`Error al guardar libro en base de datos: ${e instanceof Error ? e.message : String(e)}`, "error");
+      showToast(`Error al guardar libro: ${e instanceof Error ? e.message : String(e)}`, "error");
     }
   };
 
   const handleDeleteLibroStock = async (id: string) => {
     try {
       await deleteLibroStockFromFirebase(id);
-      showToast(`Libro eliminado de la base de datos de stock.`, "info");
+      showToast("Libro eliminado del inventario de biblioteca.", "info");
     } catch (e) {
       showToast(`Error al eliminar libro: ${e instanceof Error ? e.message : String(e)}`, "error");
     }
   };
 
-  // Special Dates Handlers (Firebase CRUD)
+  // Special Dates Handlers (year-scoped)
   const handleSaveFechaEspecial = async (fecha: FechaEspecial) => {
+    if (guardReadOnly()) return;
     try {
-      await saveFechaEspecialToFirebase(fecha);
-      showToast(`Fecha "${fecha.titulo}" guardada correctamente en Firebase.`, "success");
+      await saveFechaEspecialToFirebase(fecha, selectedYear);
+      showToast(`Fecha "${fecha.titulo}" guardada en Gestión ${selectedYear}.`, "success");
     } catch (e) {
       showToast(`Error al guardar fecha especial: ${e instanceof Error ? e.message : String(e)}`, "error");
     }
   };
 
+  const handleLoadStandardHolidaysForYear = () => {
+    if (guardReadOnly()) return;
+    setConfirmConfig({
+      isOpen: true,
+      title: `Cargar Feriados Nacionales ${selectedYear}`,
+      message: `Se cargarán los 14 feriados nacionales oficiales del Perú para el año ${selectedYear} en el calendario AIP. Sus fechas personalizadas existentes no se borrarán.`,
+      confirmText: `Cargar Feriados ${selectedYear}`,
+      onConfirm: async () => {
+        try {
+          const holidays = buildStandardPeruHolidaysForYear(selectedYear);
+          await Promise.all(holidays.map((f) => saveFechaEspecialToFirebase(f, selectedYear)));
+          showToast(`Feriados nacionales oficiales ${selectedYear} cargados con éxito.`, "success");
+        } catch (e) {
+          showToast(`Error al cargar feriados: ${e instanceof Error ? e.message : String(e)}`, "error");
+        }
+        setConfirmConfig(null);
+      }
+    });
+  };
+
   const handleDeleteFechaEspecial = (id: string) => {
+    if (guardReadOnly()) return;
     const target = fechasEspeciales.find((f) => f.id === id);
     const targetTitle = target ? target.titulo : `ID ${id}`;
 
     setConfirmConfig({
       isOpen: true,
-      title: "Eliminar Fecha Especial",
-      message: `¿Está seguro que desea eliminar la fecha especial "${targetTitle}"? Dejará de justificarse la inasistencia en dicha fecha.`,
+      title: `Eliminar Fecha Especial (${selectedYear})`,
+      message: `¿Está seguro que desea eliminar la fecha especial "${targetTitle}"?`,
       confirmText: "Sí, Eliminar de Firebase",
       onConfirm: async () => {
         try {
-          await deleteFechaEspecialFromFirebase(id);
-          showToast(`Fecha especial eliminada con éxito.`, "info");
+          await deleteFechaEspecialFromFirebase(id, selectedYear);
+          showToast("Fecha especial eliminada con éxito.", "info");
         } catch (e) {
           showToast(`Error al eliminar fecha especial: ${e instanceof Error ? e.message : String(e)}`, "error");
         }
@@ -528,36 +781,36 @@ export default function App() {
 
   const existingDnis = docentes.map((d) => d.dni);
 
-  // Authentication Handlers
-  const handleLoginSuccess = (user: AuthUser) => {
-    setCurrentUser(user);
-    setActiveTab(user.role === "docente" ? "trayectoria" : "dashboard");
-    try {
-      localStorage.setItem("iepm_auth_user", JSON.stringify(user));
-    } catch (e) {}
-    showToast(`Bienvenido(a) al sistema, ${user.displayName}. Acceso autorizado.`, "success");
-  };
-
   const handleLogout = async () => {
+    if (currentUser) {
+      void recordAuditEvent({
+        eventType: "LOGOUT",
+        actorRole: currentUser.role,
+        targetPath: "auth/logout",
+        details: "Cierre manual de sesión institucional.",
+        anioGestion: selectedYear
+      });
+    }
     try {
       await signOutFirebase();
     } catch (e) {
       console.warn("Error signing out:", e);
     }
+    loggedLoginUidRef.current = null;
     setCurrentUser(null);
-    try {
-      localStorage.removeItem("iepm_auth_user");
-    } catch (e) {}
     showToast("Sesión institucional finalizada.", "info");
   };
 
-  // If user is not authenticated, strictly show Institutional Login Screen
+  // Strictly enforce verified Firebase Auth before rendering any institutional data
   if (!currentUser) {
     return (
       <LoginScreen
-        docentes={docentes}
-        securityConfig={securityConfig}
-        onLoginSuccess={handleLoginSuccess}
+        isCheckingAuth={isCheckingAuth}
+        pendingFirebaseUser={pendingFirebaseUser}
+        rejectionReason={authRejectionReason}
+        canRequestAccess={canRequestAccess}
+        activeYear={gestionActiva.anioActivo}
+        onRetryVerification={() => setAuthRetryNonce((n) => n + 1)}
       />
     );
   }
@@ -570,13 +823,11 @@ export default function App() {
   const effectiveActiveTab: ActiveTabType =
     isDocenteRole && !docenteAllowedTabs.includes(activeTab) ? "trayectoria" : activeTab;
 
-  // Current module meta
   const currentModule =
     visibleModules.find((m) => m.routeTab === effectiveActiveTab) || visibleModules[0] || modules[0];
 
   return (
     <div className="min-h-screen bg-slate-100/70 text-slate-900 flex flex-col font-sans relative">
-      
       {/* Toast Notification HUD */}
       {toast && (
         <div className="fixed bottom-5 right-5 z-50 p-4 rounded-xl shadow-2xl border border-slate-200/90 backdrop-blur-xl flex items-center gap-3 animate-slideIn bg-white/95 max-w-sm">
@@ -621,6 +872,9 @@ export default function App() {
         currentUser={currentUser}
         onLogout={handleLogout}
         onOpenSecurityModal={() => setIsSecurityModalOpen(true)}
+        selectedYear={selectedYear}
+        isReadOnlyYear={isReadOnlyYear}
+        onOpenGestionModal={() => setIsGestionModalOpen(true)}
       />
 
       {/* Institutional Sub-Ribbon */}
@@ -634,14 +888,13 @@ export default function App() {
             </span>
           </div>
           <div className="text-[11px] font-mono text-slate-500">
-            Jr. Andamarca S/N - Barrio de Ccollana
+            Gestión Escolar {selectedYear} • Jr. Andamarca S/N - Barrio de Ccollana
           </div>
         </div>
       </div>
 
       {/* Main Workspace Frame (Sidebar + Content) */}
       <div className="flex-1 flex w-full px-3 sm:px-5 lg:px-6 py-4 gap-5 items-start">
-        
         {/* Left Modular Sidebar */}
         <Sidebar
           isOpen={isSidebarOpen}
@@ -664,12 +917,17 @@ export default function App() {
           currentUser={currentUser}
           onLogout={handleLogout}
           onOpenSecurityModal={() => setIsSecurityModalOpen(true)}
+          selectedYear={selectedYear}
+          isReadOnlyYear={isReadOnlyYear}
+          onOpenGestionModal={() => setIsGestionModalOpen(true)}
           onOpenNewDocente={() => {
+            if (guardReadOnly()) return;
             setEditingDocente(null);
             setActiveTab("docentes");
             setDocenteSubTab("registro");
           }}
           onOpenNewAip={() => {
+            if (guardReadOnly()) return;
             setEditingRegistro(null);
             setActiveTab("aip");
             setAipSubTab("registro");
@@ -679,6 +937,40 @@ export default function App() {
 
         {/* Right Main Content Stage */}
         <main className="flex-1 min-w-0 space-y-6">
+          {/* Unmistakable Historical Archive Banner whenever viewing 2026 or any read-only year */}
+          {(isReadOnlyYear || selectedYear === LEGACY_ARCHIVE_YEAR) && (
+            <div className="bg-amber-50 border-2 border-amber-300 rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+              <div className="flex items-start sm:items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center shrink-0">
+                  {isReadOnlyYear ? <Lock className="w-4 h-4" /> : <Archive className="w-4 h-4" />}
+                </div>
+                <div>
+                  <p className="text-xs font-black uppercase tracking-wider text-amber-950">
+                    MODO HISTÓRICO {selectedYear} — {isReadOnlyYear ? "ARCHIVO PROTEGIDO (SOLO LECTURA)" : "EDICIÓN DESBLOQUEADA POR ADMIN"}
+                  </p>
+                  <p className="text-[11px] text-amber-800 font-medium">
+                    Está consultando los registros originales del año {selectedYear}. Sus datos están intactos y separados de la nueva Gestión {gestionActiva.anioActivo}.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setSelectedYear(gestionActiva.anioActivo)}
+                  className="px-3.5 py-2 rounded-xl bg-[#0B1E36] hover:bg-slate-800 text-white text-xs font-black transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Volver a Gestión {gestionActiva.anioActivo}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsGestionModalOpen(true)}
+                  className="px-3 py-2 rounded-xl bg-white hover:bg-amber-100 text-amber-950 border border-amber-300 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Gestionar años
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Breadcrumb Navigation & Action Ribbon */}
           <div className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -689,7 +981,7 @@ export default function App() {
                 className="flex items-center gap-1.5 hover:text-[#D92323] transition-colors cursor-pointer"
               >
                 <Home className="w-3.5 h-3.5 text-slate-400" />
-                <span>Portal</span>
+                <span>Portal {selectedYear}</span>
               </button>
               <ChevronRight className="w-3 h-3 text-slate-300" />
               <span className="text-[#0B1E36] font-extrabold uppercase font-mono tracking-wider">
@@ -699,7 +991,7 @@ export default function App() {
                 <>
                   <ChevronRight className="w-3 h-3 text-slate-300" />
                   <span className="text-indigo-700 font-medium">
-                    Anexo N.° 3 — Norma Técnica 2027
+                    Anexo N.° 3 — Gestión {selectedYear}
                   </span>
                 </>
               )}
@@ -742,7 +1034,7 @@ export default function App() {
                 </button>
               )}
 
-              {effectiveActiveTab !== "aip" && (
+              {effectiveActiveTab !== "aip" && !isReadOnlyYear && (
                 <button
                   type="button"
                   onClick={() => {
@@ -760,17 +1052,15 @@ export default function App() {
               {effectiveActiveTab !== "biblioteca" && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setActiveTab("biblioteca");
-                  }}
+                  onClick={() => setActiveTab("biblioteca")}
                   className="px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 shadow-2xs"
                 >
                   <BookOpen className="w-3.5 h-3.5" />
-                  <span>+ Biblioteca / Tabletas</span>
+                  <span>Biblioteca / Tabletas</span>
                 </button>
               )}
 
-              {!isDocenteRole && effectiveActiveTab !== "docentes" && (
+              {!isDocenteRole && !isReadOnlyYear && effectiveActiveTab !== "docentes" && (
                 <button
                   type="button"
                   onClick={() => {
@@ -799,15 +1089,18 @@ export default function App() {
           </div>
 
           {/* ========================================================================= */}
-          {/* MÓDULO: FICHA DE TRAYECTORIA EDUCATIVA (ANEXO N.° 3 — MINEDU 2027)       */}
+          {/* MÓDULO: FICHA DE TRAYECTORIA EDUCATIVA (ANEXO N.° 3 — GESTIÓN ACTUAL)    */}
           {/* ========================================================================= */}
           {effectiveActiveTab === "trayectoria" && (
             <TrayectoriaModule
               docentes={docentes}
+              aulasDirectory={aulasDirectory}
               fichas={fichasTrayectoria}
               fichasLoaded={fichasTrayectoriaLoaded}
               fichasError={fichasTrayectoriaError}
               currentUser={currentUser}
+              selectedYear={selectedYear}
+              isReadOnlyYear={isReadOnlyYear}
               onNotify={showToast}
             />
           )}
@@ -817,50 +1110,54 @@ export default function App() {
           {/* ========================================================================= */}
           {effectiveActiveTab === "dashboard" && (
             <div className="space-y-6 animate-fadeIn">
-              
               {/* Executive Welcome Hero */}
               <div className="bg-gradient-to-br from-white via-slate-50 to-red-50/40 border border-slate-200 rounded-3xl p-6 sm:p-8 shadow-sm relative overflow-hidden">
                 <div className="absolute top-0 right-0 w-72 h-72 bg-red-100/30 rounded-bl-full pointer-events-none"></div>
-                
+
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 z-10 relative">
                   <div className="flex flex-col sm:flex-row items-start sm:items-center gap-5 max-w-3xl">
-                    {/* Official Crest Insignia */}
                     <div className="relative shrink-0 group">
                       <div className="w-18 h-22 sm:w-20 sm:h-26 bg-white rounded-2xl p-2 border border-slate-200 shadow-md flex items-center justify-center group-hover:scale-105 transition-transform">
-                        <img 
-                          src={SCHOOL_LOGO_PATH} 
-                          alt="Escudo Oficial I.E.P.M. N° 24009 Túpac Amaru II" 
-                          className="w-full h-full object-contain filter drop-shadow-xs" 
+                        <img
+                          src={SCHOOL_LOGO_PATH}
+                          alt="Escudo Oficial I.E.P.M. N° 24009 Túpac Amaru II"
+                          className="w-full h-full object-contain filter drop-shadow-xs"
                         />
                       </div>
                       <span className="absolute -bottom-1 -right-1 bg-[#0B1E36] text-white text-[9px] font-black px-1.5 py-0.5 rounded-full border border-white shadow-xs font-mono">
-                        PUQUIO
+                        {selectedYear}
                       </span>
                     </div>
 
                     <div className="space-y-2.5">
                       <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-red-50 border border-red-200 text-[#D92323] text-[10px] font-black uppercase tracking-widest font-mono">
                         <ShieldCheck className="w-3.5 h-3.5" />
-                        IEPM N° 24009 TÚPAC AMARU II • PORTAL MODULAR
+                        IEPM N° 24009 TÚPAC AMARU II • GESTIÓN ESCOLAR {selectedYear}
                       </div>
                       <h2 className="text-2xl sm:text-3xl font-black text-slate-900 leading-tight">
                         Sistema Integrado de Gestión Escolar y Aula AIP
                       </h2>
                       <p className="text-xs sm:text-sm text-slate-600 font-medium leading-relaxed">
-                        Bienvenido a la plataforma oficial de la <strong>I.E.P.M. N° 24009 Túpac Amaru II (Puquio, Lucanas)</strong>. Su trabajo está organizado en <strong>módulos especializados</strong> para una navegación rápida, cómoda e intuitiva, con respaldo permanente en la nube de Firebase.
+                        Bienvenido a la plataforma oficial de la <strong>I.E.P.M. N° 24009 Túpac Amaru II (Puquio, Lucanas)</strong>. Cada año lectivo mantiene su propio padrón docente y registros independientes, conservando el <strong>Histórico 2026</strong> intacto.
                       </p>
                     </div>
                   </div>
 
                   <div className="flex flex-col sm:flex-row lg:flex-col gap-3 shrink-0">
-                    <div className="p-4 rounded-2xl bg-white border border-slate-200/90 shadow-2xs space-y-1">
-                      <p className="text-[9px] font-mono font-bold text-slate-400 uppercase">Servicio en Línea</p>
+                    <button
+                      type="button"
+                      onClick={() => setIsGestionModalOpen(true)}
+                      className="p-4 rounded-2xl bg-white hover:bg-slate-50 border border-slate-200/90 shadow-2xs space-y-1 text-left cursor-pointer transition-colors"
+                    >
+                      <p className="text-[9px] font-mono font-bold text-slate-400 uppercase">Gestión Seleccionada</p>
                       <p className="text-sm font-black font-mono text-slate-800 flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                        FIREBASE FIRESTORE SYNC
+                        <span className={`w-2 h-2 rounded-full ${isReadOnlyYear ? "bg-amber-500" : "bg-emerald-500"}`}></span>
+                        AÑO ESCOLAR {selectedYear}
                       </p>
-                      <p className="text-[10px] text-slate-500 font-mono">Cód. Modular: 0361493</p>
-                    </div>
+                      <p className="text-[10px] text-slate-500 font-mono">
+                        {isReadOnlyYear ? "Histórico · Solo lectura" : "Activa · Cambiar / Histórico 2026"}
+                      </p>
+                    </button>
 
                     <button
                       type="button"
@@ -874,17 +1171,50 @@ export default function App() {
                 </div>
               </div>
 
+              {/* Clean 2027 onboarding helper when no teachers registered yet */}
+              {selectedYear >= DEFAULT_ACTIVE_YEAR && docentes.length === 0 && currentUser.role === "admin" && (
+                <div className="bg-blue-50 border border-blue-200 rounded-2xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <p className="text-xs font-black uppercase tracking-wider text-blue-900">
+                      Gestión {selectedYear} iniciada limpia (sin docentes de prueba)
+                    </p>
+                    <p className="text-xs text-blue-800">
+                      La carga automática de docentes de ejemplo ha sido desactivada. Puede importar docentes reales desde el <strong>Histórico 2026</strong> o cargar su nuevo padrón {selectedYear} por Excel / formulario.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setIsGestionModalOpen(true)}
+                      className="px-3.5 py-2 rounded-xl bg-[#0B1E36] hover:bg-slate-800 text-white text-xs font-black cursor-pointer"
+                    >
+                      Importar desde 2026
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab("docentes");
+                        setDocenteSubTab("excel");
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-white hover:bg-blue-100 text-blue-900 border border-blue-300 text-xs font-bold cursor-pointer"
+                    >
+                      Cargar padrón Excel
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Quick Module Cards Grid */}
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
                   <h3 className="text-xs font-black uppercase text-slate-600 tracking-widest flex items-center gap-2">
                     <Layers className="w-4 h-4 text-[#D92323]" />
-                    Sectores & Módulos Operativos
+                    Sectores & Módulos Operativos — Gestión {selectedYear}
                   </h3>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {/* Module 0: Ficha de Trayectoria Educativa (Anexo N.° 3) */}
+                  {/* Module 0: Ficha de Trayectoria Educativa */}
                   <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm hover:border-indigo-500/60 transition-all flex flex-col justify-between group">
                     <div>
                       <div className="flex items-center justify-between mb-3">
@@ -899,7 +1229,7 @@ export default function App() {
                         Ficha de Trayectoria (Anexo 3)
                       </h4>
                       <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
-                        Espacio individual por docente en Firebase con importador SIAGIE, asistente CNEB y exportación oficial MINEDU 2027.
+                        Espacio individual por docente en Firebase con importador SIAGIE, asistente CNEB y exportación oficial MINEDU {selectedYear}.
                       </p>
                     </div>
 
@@ -947,17 +1277,19 @@ export default function App() {
                       >
                         Libro Diario
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingRegistro(null);
-                          setActiveTab("aip");
-                          setAipSubTab("registro");
-                        }}
-                        className="flex-1 py-2 px-2.5 rounded-xl bg-red-50 hover:bg-[#D92323] text-[#D92323] hover:text-white text-xs font-bold transition-all cursor-pointer text-center"
-                      >
-                        + Ingreso
-                      </button>
+                      {!isReadOnlyYear && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingRegistro(null);
+                            setActiveTab("aip");
+                            setAipSubTab("registro");
+                          }}
+                          className="flex-1 py-2 px-2.5 rounded-xl bg-red-50 hover:bg-[#D92323] text-[#D92323] hover:text-white text-xs font-bold transition-all cursor-pointer text-center"
+                        >
+                          + Ingreso
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -976,7 +1308,7 @@ export default function App() {
                         Personal Docente
                       </h4>
                       <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
-                        Directorio institucional, asignación de grados, carpetas individuales y carga masiva Excel.
+                        Directorio institucional {selectedYear}, asignación de grados, carpetas individuales y carga masiva Excel.
                       </p>
                     </div>
 
@@ -991,17 +1323,19 @@ export default function App() {
                       >
                         Directorio
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingDocente(null);
-                          setActiveTab("docentes");
-                          setDocenteSubTab("registro");
-                        }}
-                        className="flex-1 py-2 px-2.5 rounded-xl bg-blue-50 hover:bg-blue-600 text-blue-700 hover:text-white text-xs font-bold transition-all cursor-pointer text-center"
-                      >
-                        + Docente
-                      </button>
+                      {!isReadOnlyYear && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingDocente(null);
+                            setActiveTab("docentes");
+                            setDocenteSubTab("registro");
+                          }}
+                          className="flex-1 py-2 px-2.5 rounded-xl bg-blue-50 hover:bg-blue-600 text-blue-700 hover:text-white text-xs font-bold transition-all cursor-pointer text-center"
+                        >
+                          + Docente
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -1108,7 +1442,7 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Module 6: Biblioteca Escolar & Tabletas (Al final de los sectores operativos) */}
+                  {/* Module 6: Biblioteca Escolar & Tabletas */}
                   <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm hover:border-emerald-500/60 transition-all flex flex-col justify-between group">
                     <div>
                       <div className="flex items-center justify-between mb-3">
@@ -1123,7 +1457,7 @@ export default function App() {
                         Biblioteca y Tabletas
                       </h4>
                       <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
-                        Registro de docentes para libros físicos, tabletas o ambos con horarios de turno y plan lector.
+                        Registro de docentes para libros físicos, tabletas o ambos con horarios de turno y plan lector {selectedYear}.
                       </p>
                     </div>
 
@@ -1145,13 +1479,11 @@ export default function App() {
 
               {/* Recent Activity Quick Table Preview */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                
-                {/* Recent AIP visits */}
                 <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3">
                   <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
                     <h4 className="text-xs font-black uppercase text-slate-800 tracking-wider flex items-center gap-2">
                       <Activity className="w-4 h-4 text-[#D92323]" />
-                      Últimas Visitas Asentadas en el AIP
+                      Últimas Visitas AIP — Gestión {selectedYear}
                     </h4>
                     <button
                       type="button"
@@ -1159,14 +1491,16 @@ export default function App() {
                         setActiveTab("aip");
                         setAipSubTab("historial");
                       }}
-                      className="text-[11px] font-bold text-[#D92323] hover:underline"
+                      className="text-[11px] font-bold text-[#D92323] hover:underline cursor-pointer"
                     >
                       Ver todo ({registros.length})
                     </button>
                   </div>
 
                   {registros.length === 0 ? (
-                    <p className="text-xs text-slate-400 py-6 text-center">No hay registros aún.</p>
+                    <p className="text-xs text-slate-400 py-6 text-center">
+                      No hay registros de visitas AIP en Gestión {selectedYear} aún.
+                    </p>
                   ) : (
                     <div className="space-y-2">
                       {registros.slice(0, 4).map((reg) => (
@@ -1189,31 +1523,28 @@ export default function App() {
                   )}
                 </div>
 
-                {/* Directorial Guidelines & Tips */}
                 <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3">
                   <h4 className="text-xs font-black uppercase text-slate-800 tracking-wider flex items-center gap-2 border-b border-slate-100 pb-2.5">
                     <HelpCircle className="w-4 h-4 text-[#D92323]" />
-                    Consejos de Operación Cómoda
+                    Histórico Anual y Seguridad
                   </h4>
                   <div className="space-y-2.5 text-xs text-slate-600">
-                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-150 space-y-1">
-                      <p className="font-extrabold text-slate-800 text-[11px]">Búsqueda Global Instantánea</p>
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70 space-y-1">
+                      <p className="font-extrabold text-slate-800 text-[11px]">Histórico 2026 protegido</p>
                       <p className="text-[11px] text-slate-500">
-                        Presione <kbd className="px-1 py-0.5 rounded bg-white border border-slate-300 font-mono text-[10px]">Ctrl+K</kbd> en cualquier momento para buscar docentes o sesiones en tiempo real.
+                        Use el selector de año superior para consultar todos los docentes y registros de 2026 sin alterar la nueva Gestión 2027.
                       </p>
                     </div>
 
-                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-150 space-y-1">
-                      <p className="font-extrabold text-slate-800 text-[11px]">Nuevo Módulo Posterior</p>
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70 space-y-1">
+                      <p className="font-extrabold text-slate-800 text-[11px]">Acceso verificado por correo Google</p>
                       <p className="text-[11px] text-slate-500">
-                        Puede agregar nuevos sectores (como inventario TIC o asistencia) en la pestaña <strong>Gestor de Módulos</strong>.
+                        Administre cuentas autorizadas, solicitudes pendientes y bitácora de auditoría desde el botón de Seguridad.
                       </p>
                     </div>
                   </div>
                 </div>
-
               </div>
-
             </div>
           )}
 
@@ -1222,20 +1553,18 @@ export default function App() {
           {/* ========================================================================= */}
           {effectiveActiveTab === "docentes" && (
             <div className="space-y-6 animate-fadeIn">
-              
               {/* Sector Header with Sub-tabs */}
               <div className="bg-white border border-slate-200 p-5 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div>
                   <h3 className="text-sm sm:text-base font-black text-slate-900 uppercase tracking-wider flex items-center gap-2">
                     <Users className="w-5 h-5 text-blue-600" />
-                    Carpeta del Personal Docente
+                    Carpeta del Personal Docente — Gestión {selectedYear}
                   </h3>
                   <p className="text-xs text-slate-500 mt-1">
-                    Directorio institucional, asignación de grados, especialidades y fichas de personal de la IEPM N° 24009.
+                    Directorio institucional {selectedYear}, asignación de grados, especialidades y fichas de personal de la IEPM N° 24009.
                   </p>
                 </div>
 
-                {/* Subtabs switcher */}
                 <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 shrink-0">
                   <button
                     type="button"
@@ -1248,35 +1577,39 @@ export default function App() {
                   >
                     Directorio ({docentes.length})
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingDocente(null);
-                      setDocenteSubTab("registro");
-                    }}
-                    className={`px-3.5 py-1.5 text-xs font-bold uppercase tracking-wider rounded-lg transition-all cursor-pointer ${
-                      docenteSubTab === "registro" && !editingDocente
-                        ? "bg-blue-600 text-white shadow-sm"
-                        : "text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    + Nuevo
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingDocente(null);
-                      setDocenteSubTab("excel");
-                    }}
-                    className={`px-3.5 py-1.5 text-xs font-bold uppercase tracking-wider rounded-lg transition-all cursor-pointer ${
-                      docenteSubTab === "excel"
-                        ? "bg-blue-600 text-white shadow-sm"
-                        : "text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    Carga Excel
-                  </button>
-                  {editingDocente && (
+                  {!isReadOnlyYear && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingDocente(null);
+                          setDocenteSubTab("registro");
+                        }}
+                        className={`px-3.5 py-1.5 text-xs font-bold uppercase tracking-wider rounded-lg transition-all cursor-pointer ${
+                          docenteSubTab === "registro" && !editingDocente
+                            ? "bg-blue-600 text-white shadow-sm"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        + Nuevo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingDocente(null);
+                          setDocenteSubTab("excel");
+                        }}
+                        className={`px-3.5 py-1.5 text-xs font-bold uppercase tracking-wider rounded-lg transition-all cursor-pointer ${
+                          docenteSubTab === "excel"
+                            ? "bg-blue-600 text-white shadow-sm"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        Carga Excel
+                      </button>
+                    </>
+                  )}
+                  {editingDocente && !isReadOnlyYear && (
                     <button
                       type="button"
                       onClick={() => setDocenteSubTab("registro")}
@@ -1288,7 +1621,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Editing Notification if active */}
               {editingDocente && (
                 <div className="flex items-center justify-between bg-orange-50 border border-orange-200 px-4 py-2.5 rounded-xl text-xs text-orange-800 font-bold">
                   <div className="flex items-center gap-2">
@@ -1308,7 +1640,6 @@ export default function App() {
                 </div>
               )}
 
-              {/* Subtab: Directorio */}
               {docenteSubTab === "directorio" && (
                 <div className="space-y-6 animate-fadeIn">
                   <TeacherStats docentes={docentes} />
@@ -1316,6 +1647,7 @@ export default function App() {
                     docentes={docentes}
                     onView={(docente) => setSelectedDocenteForFicha(docente)}
                     onEdit={(docente) => {
+                      if (guardReadOnly()) return;
                       setEditingDocente(docente);
                       setDocenteSubTab("registro");
                       window.scrollTo({ top: 120, behavior: "smooth" });
@@ -1325,16 +1657,15 @@ export default function App() {
                 </div>
               )}
 
-              {/* Subtab: Registro Form */}
-              {docenteSubTab === "registro" && (
+              {docenteSubTab === "registro" && !isReadOnlyYear && (
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start w-full animate-fadeIn">
                   <div className="lg:col-span-8 bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4">
                     <div className="border-b border-slate-100 pb-3">
                       <p className="text-xs font-black uppercase text-blue-700 tracking-wider">
-                        {editingDocente ? "✍️ Actualizar Datos de Docente" : "➕ Registrar Nuevo Docente"}
+                        {editingDocente ? `Actualizar Datos de Docente (${selectedYear})` : `Registrar Nuevo Docente (${selectedYear})`}
                       </p>
                       <p className="text-[10px] text-slate-500 mt-0.5">
-                        {editingDocente ? "Modifique los campos institucionales." : "Ingrese los datos para guardarlos en Firebase."}
+                        Al incluir su correo Gmail, el docente quedará automáticamente autorizado para ingresar con Google.
                       </p>
                     </div>
                     <TeacherForm
@@ -1355,20 +1686,19 @@ export default function App() {
                         Pautas Institucionales
                       </p>
                       <p className="text-[11px] text-slate-600 leading-relaxed">
-                        El DNI es el documento de identificación único y sirve para enlazar automáticamente las visitas pedagógicas al Aula AIP.
+                        El DNI identifica al docente dentro de la Gestión {selectedYear} y su correo Google habilita su acceso personal verificado.
                       </p>
                       <ul className="list-disc list-inside space-y-1 text-[11px] text-slate-500">
                         <li>Apellidos y nombres completos.</li>
-                        <li>Indique el grado y sección asignados.</li>
-                        <li>Escala magisterial y condición laboral.</li>
+                        <li>Correo Gmail institucional o personal.</li>
+                        <li>Grado, sección y especialidad asignados.</li>
                       </ul>
                     </div>
                   </div>
                 </div>
               )}
 
-              {/* Subtab: Carga Masiva Excel */}
-              {docenteSubTab === "excel" && (
+              {docenteSubTab === "excel" && !isReadOnlyYear && (
                 <div className="max-w-4xl mx-auto animate-fadeIn">
                   <TeacherBulkUpload
                     existingDnis={existingDnis}
@@ -1377,7 +1707,6 @@ export default function App() {
                   />
                 </div>
               )}
-
             </div>
           )}
 
@@ -1386,20 +1715,17 @@ export default function App() {
           {/* ========================================================================= */}
           {effectiveActiveTab === "aip" && (
             <div className="space-y-6 animate-fadeIn">
-              
-              {/* Sector Header with Sub-tabs */}
               <div className="bg-white border border-slate-200 p-5 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div>
                   <h3 className="text-sm sm:text-base font-black text-slate-900 uppercase tracking-wider flex items-center gap-2">
                     <Monitor className="w-5 h-5 text-[#D92323]" />
-                    Control del Aula de Innovación (AIP - Anexo 1)
+                    Control del Aula de Innovación (AIP - Anexo 1) — {selectedYear}
                   </h3>
                   <p className="text-xs text-slate-500 mt-1">
                     Libro oficial de visitas, registro de sesiones TIC, recursos tecnológicos y asistencia de alumnos.
                   </p>
                 </div>
 
-                {/* Subtabs switcher */}
                 <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 shrink-0">
                   <button
                     type="button"
@@ -1412,20 +1738,22 @@ export default function App() {
                   >
                     Libro Diario ({registros.length})
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingRegistro(null);
-                      setAipSubTab("registro");
-                    }}
-                    className={`px-3.5 py-1.5 text-xs font-bold uppercase tracking-wider rounded-lg transition-all cursor-pointer ${
-                      aipSubTab === "registro" && !editingRegistro
-                        ? "bg-[#D92323] text-white shadow-sm"
-                        : "text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    + Registrar Entrada
-                  </button>
+                  {!isReadOnlyYear && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingRegistro(null);
+                        setAipSubTab("registro");
+                      }}
+                      className={`px-3.5 py-1.5 text-xs font-bold uppercase tracking-wider rounded-lg transition-all cursor-pointer ${
+                        aipSubTab === "registro" && !editingRegistro
+                          ? "bg-[#D92323] text-white shadow-sm"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      + Registrar Entrada
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setIsPdfModalOpen(true)}
@@ -1433,7 +1761,7 @@ export default function App() {
                   >
                     Reporte PDF
                   </button>
-                  {editingRegistro && (
+                  {editingRegistro && !isReadOnlyYear && (
                     <button
                       type="button"
                       onClick={() => setAipSubTab("registro")}
@@ -1445,7 +1773,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Editing Notification if active */}
               {editingRegistro && (
                 <div className="flex items-center justify-between bg-orange-50 border border-orange-200 px-4 py-2.5 rounded-xl text-xs text-orange-800 font-bold">
                   <div className="flex items-center gap-2">
@@ -1465,13 +1792,13 @@ export default function App() {
                 </div>
               )}
 
-              {/* Subtab: Historial / Libro Diario */}
-              {aipSubTab === "historial" ? (
+              {aipSubTab === "historial" || isReadOnlyYear ? (
                 <div className="space-y-6 animate-fadeIn">
                   <AipStats registros={registros} />
                   <AipTable
                     registros={registros}
                     onEdit={(registro) => {
+                      if (guardReadOnly()) return;
                       setEditingRegistro(registro);
                       setAipSubTab("registro");
                       window.scrollTo({ top: 120, behavior: "smooth" });
@@ -1480,15 +1807,14 @@ export default function App() {
                   />
                 </div>
               ) : (
-                /* Subtab: Registro Form */
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start w-full animate-fadeIn">
                   <div className="lg:col-span-8 bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4">
                     <div className="border-b border-slate-100 pb-3">
                       <p className="text-xs font-black uppercase text-[#D92323] tracking-wider">
-                        {editingRegistro ? "✍️ Modificar Ficha de Sesión AIP" : "➕ Registrar Visita al Aula AIP"}
+                        {editingRegistro ? "Modificar Ficha de Sesión AIP" : `Registrar Visita al Aula AIP (${selectedYear})`}
                       </p>
                       <p className="text-[10px] text-slate-500 mt-0.5">
-                        {editingRegistro ? "Ajuste el detalle de los recursos asignados." : "Los datos se asientan directamente en el Libro Diario de la nube."}
+                        Los datos se asientan directamente en el Libro Diario de Gestión {selectedYear}.
                       </p>
                     </div>
                     <AipForm
@@ -1509,18 +1835,12 @@ export default function App() {
                         Búsqueda Asistida
                       </p>
                       <p className="text-[11px] text-slate-600 leading-relaxed">
-                        Escriba apellidos, nombres o DNI del docente para ver coincidencias automáticas en la lista desplegable.
+                        Seleccione al docente para autocompletar grado y sección, describir los recursos TIC empleados y registrar la asistencia.
                       </p>
-                      <ul className="list-disc list-inside space-y-1 text-[11px] text-slate-500">
-                        <li>Auto-completará su grado y sección al seleccionarlo.</li>
-                        <li>Describa los recursos TIC o laptops XO empleadas.</li>
-                        <li>Marque si entregó o no la sesión de aprendizaje.</li>
-                      </ul>
                     </div>
                   </div>
                 </div>
               )}
-
             </div>
           )}
 
@@ -1536,6 +1856,8 @@ export default function App() {
               onDeleteRegistro={handleDeleteRegistroBiblioteca}
               onSaveLibroStock={handleSaveLibroStock}
               onDeleteLibroStock={handleDeleteLibroStock}
+              selectedYear={selectedYear}
+              isReadOnlyYear={isReadOnlyYear}
             />
           )}
 
@@ -1548,8 +1870,11 @@ export default function App() {
               onAddFecha={handleSaveFechaEspecial}
               onUpdateFecha={handleSaveFechaEspecial}
               onDeleteFecha={handleDeleteFechaEspecial}
+              onResetToDefaults={currentUser.role === "admin" ? handleLoadStandardHolidaysForYear : undefined}
               registrosAip={registros}
               docentes={docentes}
+              selectedYear={selectedYear}
+              isReadOnlyYear={isReadOnlyYear}
             />
           )}
 
@@ -1561,6 +1886,7 @@ export default function App() {
               registros={registros}
               docentes={docentes}
               fechasEspeciales={fechasEspeciales}
+              defaultYear={selectedYear}
               onOpenPdfReportModal={() => setIsPdfModalOpen(true)}
               onNavigateToCalendario={() => {
                 setActiveTab("calendario");
@@ -1573,8 +1899,8 @@ export default function App() {
           {/* MÓDULO 6: CENTRO DE REPORTES & PDF OFICIAL                               */}
           {/* ========================================================================= */}
           {effectiveActiveTab === "reportes" && (
-            <ReportsCenter 
-              registros={registros} 
+            <ReportsCenter
+              registros={registros}
               docentes={docentes}
               onNavigateToInformeMensual={() => {
                 setActiveTab("informe-mensual");
@@ -1584,12 +1910,11 @@ export default function App() {
           )}
 
           {/* ========================================================================= */}
-          {/* MÓDULO 6: MÉTRICAS & MONITOREO INSTITUCIONAL                             */}
+          {/* MÓDULO 7: MÉTRICAS & MONITOREO INSTITUCIONAL                             */}
           {/* ========================================================================= */}
           {effectiveActiveTab === "metricas" && (
             <InstitutionalMetrics docentes={docentes} registros={registros} />
           )}
-
         </main>
       </div>
 
@@ -1597,7 +1922,6 @@ export default function App() {
       <footer className="bg-slate-900 border-t border-slate-800 py-5 mt-8 z-10 text-white">
         <div className="w-full px-3 sm:px-5 lg:px-6 text-center sm:text-left">
           <div className="flex flex-col md:flex-row items-center justify-between gap-4">
-            
             <div className="flex items-center gap-3">
               <div className="w-8 h-8 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center">
                 <School className="w-5 h-5 text-[#D92323]" />
@@ -1607,7 +1931,7 @@ export default function App() {
                   I.E.P.M. N° 24009 TÚPAC AMARU II
                 </p>
                 <p className="text-[10px] text-slate-400">
-                  © 2026 Plataforma Modular de Registro Escolar y Aula AIP.
+                  © {selectedYear} Plataforma Modular de Gestión Escolar y Aula AIP.
                 </p>
               </div>
             </div>
@@ -1627,7 +1951,6 @@ export default function App() {
               <span className="w-2.5 h-2.5 rounded-full bg-[#0B1E36] border border-white/20"></span>
               <span className="text-xs font-mono text-slate-300 font-bold">Ayacucho, Perú</span>
             </div>
-
           </div>
         </div>
       </footer>
@@ -1650,6 +1973,7 @@ export default function App() {
           setSelectedDocenteForFicha(docente);
         }}
         onSelectRegistro={(registro) => {
+          if (guardReadOnly()) return;
           setEditingRegistro(registro);
           setActiveTab("aip");
           setAipSubTab("registro");
@@ -1662,6 +1986,7 @@ export default function App() {
         onClose={() => setIsPdfModalOpen(false)}
         registros={registros}
         docentes={docentes}
+        defaultYear={selectedYear}
       />
 
       {/* Confirmation Dialog Overlay */}
@@ -1679,7 +2004,7 @@ export default function App() {
                 {confirmConfig.message}
               </p>
             </div>
-            
+
             <div className="bg-slate-50 px-6 py-4 flex items-center justify-end gap-3 border-t border-slate-200">
               <button
                 type="button"
@@ -1707,9 +2032,30 @@ export default function App() {
         securityConfig={securityConfig}
         docentes={docentes}
         currentUser={currentUser}
+        selectedYear={selectedYear}
         onUpdateSecurityConfig={(updated) => setSecurityConfig(updated)}
       />
 
+      {/* Annual School Management & Historical 2026 Switcher Modal */}
+      <GestionEscolarModal
+        isOpen={isGestionModalOpen}
+        onClose={() => setIsGestionModalOpen(false)}
+        selectedYear={selectedYear}
+        onSelectYear={(year) => {
+          setSelectedYear(year);
+          showToast(
+            year === LEGACY_ARCHIVE_YEAR
+              ? "Cambiado a Histórico 2026 (archivo protegido)."
+              : `Cambiado a Gestión Escolar ${year}.`,
+            "info"
+          );
+        }}
+        gestionActiva={gestionActiva}
+        gestionesMap={gestionesMap}
+        currentUser={currentUser}
+        securityConfig={securityConfig}
+        onNotify={showToast}
+      />
     </div>
   );
 }

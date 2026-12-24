@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import { 
   FechaEspecial, 
   TipoFechaEspecial, 
@@ -54,6 +54,8 @@ interface SpecialDatesCalendarProps {
   onResetToDefaults?: () => Promise<void> | void;
   registrosAip: RegistroAip[];
   docentes: Docente[];
+  selectedYear?: number;
+  isReadOnlyYear?: boolean;
 }
 
 const MESES = [
@@ -129,12 +131,18 @@ export default function SpecialDatesCalendar({
   onDeleteFecha,
   onResetToDefaults,
   registrosAip,
-  docentes
+  docentes,
+  selectedYear = 2027,
+  isReadOnlyYear = false
 }: SpecialDatesCalendarProps) {
-  // Current view year & month state - default to current month and year
-  const [currentYear, setCurrentYear] = useState<number>(() => new Date().getFullYear());
+  // Current view year & month state - default to active selectedYear
+  const [currentYear, setCurrentYear] = useState<number>(selectedYear);
   const [currentMonth, setCurrentMonth] = useState<number>(() => new Date().getMonth());
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
+
+  useEffect(() => {
+    setCurrentYear(selectedYear);
+  }, [selectedYear]);
 
   // String format of today for highlighting (YYYY-MM-DD)
   const todayStr = useMemo(() => {
@@ -196,6 +204,10 @@ export default function SpecialDatesCalendar({
 
   // Open modal to create or edit (supports opening as single day or multi-day period)
   const handleOpenNew = (defaultDate?: string, asRange?: boolean, defaultType?: TipoFechaEspecial) => {
+    if (isReadOnlyYear) {
+      showToast("Modo histórico en solo lectura: no se pueden registrar nuevas fechas.");
+      return;
+    }
     const todayStr = defaultDate || `${currentYear}-${String(currentMonth + 1).padStart(2, "0")}-01`;
     setEditingFecha(null);
     setFormEsRango(Boolean(asRange));
@@ -227,6 +239,10 @@ export default function SpecialDatesCalendar({
   };
 
   const handleOpenEdit = (f: FechaEspecial) => {
+    if (isReadOnlyYear) {
+      showToast("Modo histórico en solo lectura: no se pueden editar fechas archivadas.");
+      return;
+    }
     setEditingFecha(f);
     const hasRange = Boolean(f.esRango || (f.fechaFin && f.fechaFin !== f.fecha));
     setFormEsRango(hasRange);
@@ -333,6 +349,10 @@ export default function SpecialDatesCalendar({
   };
 
   const handleDelete = async (id: string) => {
+    if (isReadOnlyYear) {
+      showToast("Modo histórico en solo lectura: no se pueden eliminar fechas archivadas.");
+      return;
+    }
     if (window.confirm("¿Está seguro de eliminar esta fecha especial del calendario?")) {
       await onDeleteFecha(id);
       showToast("Fecha especial eliminada.");
@@ -602,27 +622,29 @@ export default function SpecialDatesCalendar({
           {/* Right: Reordered & Adjusted Professional Action Buttons */}
           <div className="flex flex-col sm:flex-row xl:flex-col items-stretch gap-2.5 shrink-0">
             {/* Primary Action Row: Main Creation Buttons */}
-            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => handleOpenNew(undefined, false)}
-                className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#D92323] hover:bg-[#b51c1c] text-white text-xs font-black uppercase tracking-wider transition-all cursor-pointer shadow-lg shadow-red-950/40 hover:scale-[1.02] active:scale-95 border border-red-400/40"
-                title="Registrar una fecha especial individual (Feriado, Aniversario, etc.)"
-              >
-                <Plus className="w-4 h-4 stroke-[3]" />
-                <span>+ Fecha Especial</span>
-              </button>
+            {!isReadOnlyYear && (
+              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleOpenNew(undefined, false)}
+                  className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#D92323] hover:bg-[#b51c1c] text-white text-xs font-black uppercase tracking-wider transition-all cursor-pointer shadow-lg shadow-red-950/40 hover:scale-[1.02] active:scale-95 border border-red-400/40"
+                  title="Registrar una fecha especial individual (Feriado, Aniversario, etc.)"
+                >
+                  <Plus className="w-4 h-4 stroke-[3]" />
+                  <span>+ Fecha Especial</span>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => handleOpenNew(undefined, true, "Semana de Gestión")}
-                className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-black uppercase tracking-wider transition-all cursor-pointer shadow-lg shadow-purple-950/40 hover:scale-[1.02] active:scale-95 border border-purple-400/30"
-                title="Registrar un rango de varios días (Semana de Gestión, Vacaciones, etc.) sin repetir registros"
-              >
-                <CalendarDays className="w-4 h-4 text-purple-200" />
-                <span>+ Registrar Periodo (Varios Días)</span>
-              </button>
-            </div>
+                <button
+                  type="button"
+                  onClick={() => handleOpenNew(undefined, true, "Semana de Gestión")}
+                  className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-black uppercase tracking-wider transition-all cursor-pointer shadow-lg shadow-purple-950/40 hover:scale-[1.02] active:scale-95 border border-purple-400/30"
+                  title="Registrar un rango de varios días (Semana de Gestión, Vacaciones, etc.) sin repetir registros"
+                >
+                  <CalendarDays className="w-4 h-4 text-purple-200" />
+                  <span>+ Registrar Periodo (Varios Días)</span>
+                </button>
+              </div>
+            )}
 
             {/* Secondary Action Row: Export & Utilities */}
             <div className="flex items-center gap-2">
@@ -639,15 +661,15 @@ export default function SpecialDatesCalendar({
                 </span>
               </button>
 
-              {onResetToDefaults && (
+              {onResetToDefaults && !isReadOnlyYear && (
                 <button
                   type="button"
                   onClick={onResetToDefaults}
                   className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white text-xs font-semibold transition-all cursor-pointer border border-white/10"
-                  title="Restablecer fechas estándar 2026 de MINEDU y Perú"
+                  title={`Cargar feriados nacionales estándar del año ${selectedYear}`}
                 >
                   <RotateCcw className="w-3.5 h-3.5 text-amber-300" />
-                  <span className="hidden sm:inline">Restablecer 2026</span>
+                  <span className="hidden sm:inline">Cargar Feriados {selectedYear}</span>
                 </button>
               )}
             </div>

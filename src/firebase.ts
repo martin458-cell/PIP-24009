@@ -1,16 +1,49 @@
 import { initializeApp } from 'firebase/app';
-import { 
-  getAuth, 
-  signInWithPopup, 
-  GoogleAuthProvider, 
-  signOut as fbSignOut, 
+import {
+  getAuth,
+  signInWithPopup,
+  GoogleAuthProvider,
+  signOut as fbSignOut,
   onAuthStateChanged,
   User as FirebaseUser
 } from 'firebase/auth';
-import { getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, getDocs, collection, onSnapshot, getDocFromServer, query, where } from 'firebase/firestore';
+import {
+  getFirestore,
+  doc,
+  getDoc,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  getDocs,
+  collection,
+  onSnapshot,
+  getDocFromServer,
+  query,
+  where,
+  limit,
+  orderBy
+} from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
-import { Docente, RegistroAip, RegistroBiblioteca, LibroStock, FechaEspecial, AuthUser, SecurityConfig, FichaTrayectoriaDoc, TrayectoriaAulaConfig } from './types';
+import {
+  Docente,
+  RegistroAip,
+  RegistroBiblioteca,
+  LibroStock,
+  FechaEspecial,
+  AuthUser,
+  SecurityConfig,
+  FichaTrayectoriaDoc,
+  TrayectoriaAulaConfig,
+  GestionEscolar,
+  GestionActivaConfig,
+  AccesoAutorizado,
+  SolicitudAcceso,
+  AuditEventType,
+  AuditLogEntry
+} from './types';
 import { INITIAL_LIBROS_STOCK } from './initialLibrosStock';
+import { isValidEmailFormat, normalizeEmailKey, sanitizeBoundedText } from './utils/security';
+
 export { INITIAL_LIBROS_STOCK };
 
 // Initialize Firebase
@@ -19,31 +52,52 @@ export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export { onAuthStateChanged };
 
-// Google Auth Provider configured for institutional selection
+// Google Auth Provider configured for institutional account selection
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({
   prompt: 'select_account'
 });
 
-export const DEFAULT_ADMIN_EMAIL = "martinherickcahuanamendoza@gmail.com";
-export const DEFAULT_INSTITUTIONAL_PIN = "AIP24009";
-export const DEFAULT_ADMIN_USERNAME = "admin";
-export const DEFAULT_ADMIN_PASSWORD = "AIP24009";
+// Institutional Constants (No hardcoded passwords or secret PINs)
+export const DEFAULT_ADMIN_EMAIL = 'martinherickcahuanamendoza@gmail.com';
+export const LEGACY_ARCHIVE_YEAR = 2026;
+export const DEFAULT_ACTIVE_YEAR = 2027;
 
 export const DEFAULT_SECURITY_CONFIG: SecurityConfig = {
-  id: "seguridad",
-  adminUsername: DEFAULT_ADMIN_USERNAME,
-  adminPassword: DEFAULT_ADMIN_PASSWORD,
-  institutionalPin: DEFAULT_INSTITUTIONAL_PIN,
-  whitelistedEmails: [
-    DEFAULT_ADMIN_EMAIL,
-    "director@iepm24009.edu.pe",
-    "subdireccion@iepm24009.edu.pe",
-    "aip24009puquio@gmail.com"
-  ],
-  allowOnlyWhitelistedGoogle: true,
+  id: 'seguridad',
   adminEmail: DEFAULT_ADMIN_EMAIL,
+  sessionTimeoutMinutes: 30,
+  requireSecondaryPinForArchiveUnlock: false,
   updatedAt: new Date().toISOString()
+};
+
+export const DEFAULT_GESTION_ACTIVA: GestionActivaConfig = {
+  id: 'gestion_activa',
+  anioActivo: DEFAULT_ACTIVE_YEAR,
+  aniosDisponibles: [LEGACY_ARCHIVE_YEAR, DEFAULT_ACTIVE_YEAR],
+  aniosArchivados: [LEGACY_ARCHIVE_YEAR],
+  updatedAt: new Date().toISOString()
+};
+
+export const DEFAULT_GESTIONES: Record<number, GestionEscolar> = {
+  2026: {
+    anio: 2026,
+    nombre: 'Gestión Escolar 2026',
+    denominacionOficial: 'Año de la Esperanza y el Fortalecimiento de la Democracia',
+    estado: 'cerrada',
+    soloLectura: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-12-31T23:59:59.000Z'
+  },
+  2027: {
+    anio: 2027,
+    nombre: 'Gestión Escolar 2027',
+    denominacionOficial: 'Año Escolar 2027 — Norma Técnica MINEDU',
+    estado: 'activa',
+    soloLectura: false,
+    createdAt: '2027-01-01T00:00:00.000Z',
+    updatedAt: new Date().toISOString()
+  }
 };
 
 export enum OperationType {
@@ -72,7 +126,7 @@ interface FirestoreErrorInfo {
   };
 }
 
-export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): never {
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
@@ -81,7 +135,7 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
       emailVerified: auth.currentUser?.emailVerified,
       isAnonymous: auth.currentUser?.isAnonymous,
       tenantId: auth.currentUser?.tenantId,
-      providerInfo: auth.currentUser?.providerData?.map(provider => ({
+      providerInfo: auth.currentUser?.providerData?.map((provider) => ({
         providerId: provider.providerId,
         email: provider.email,
       })) || []
@@ -93,49 +147,596 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   throw new Error(JSON.stringify(errInfo));
 }
 
-// Function to validate connection on start
+// Startup connection validation against test/connection per Firebase SDK standard
 export async function testConnection() {
   try {
-    await getDocFromServer(doc(db, 'docentes', 'test_connection'));
+    await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error("Please check your Firebase configuration.");
+      console.error('Please check your Firebase configuration.');
     }
   }
 }
 
-// Teachers collection
-const DOCENTES_COLL = 'docentes';
+// =========================================================================
+// Multi-Year Collection Path Resolver
+// - Year 2026 uses root collections (preserving 100% of existing 2026 data intact)
+// - Year 2027+ uses isolated subcollections under gestiones/{year}/...
+// =========================================================================
+export type YearScopedCollection =
+  | 'docentes'
+  | 'registros_aip'
+  | 'registros_biblioteca'
+  | 'fechas_especiales'
+  | 'fichas_trayectoria'
+  | 'trayectoria_aulas';
 
-export async function getDocentesOnce(): Promise<Docente[]> {
+export function getYearCollectionPath(baseCollection: YearScopedCollection, year: number = DEFAULT_ACTIVE_YEAR): string {
+  const safeYear = Number.isInteger(year) && year >= 2026 && year <= 2099 ? year : DEFAULT_ACTIVE_YEAR;
+  if (safeYear === LEGACY_ARCHIVE_YEAR) {
+    return baseCollection;
+  }
+  return `gestiones/${safeYear}/${baseCollection}`;
+}
+
+export function isEducacionFisicaEspecialidad(especialidad?: string): boolean {
+  return /educaci[oó]n\s*f[ií]sica/i.test(especialidad || '');
+}
+
+/**
+ * Returns Authorization Bearer header with the signed-in user's fresh Firebase ID Token
+ * for authenticating requests to Express backend routes (/api/ai/*).
+ */
+export async function getAuthBearerHeaders(): Promise<Record<string, string>> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Sesión expirada. Vuelva a iniciar sesión con Google.');
+  }
+  const token = await user.getIdToken();
+  return {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${token}`
+  };
+}
+
+// =========================================================================
+// Firebase Auth (Google Sign-In Only — Cryptographically Verified)
+// =========================================================================
+export async function signInWithGoogle(): Promise<FirebaseUser> {
+  const result = await signInWithPopup(auth, googleProvider);
+  return result.user;
+}
+
+export async function signOutFirebase(): Promise<void> {
+  await fbSignOut(auth);
+}
+
+export interface AuthResolutionResult {
+  isAuthorized: boolean;
+  authUser?: AuthUser;
+  canRequestAccess?: boolean;
+  rejectionReason?: string;
+}
+
+/**
+ * Resolves a Firebase-authenticated user's verified role from Firestore without
+ * reading any unauthorized PII or relying on client-side storage.
+ */
+export async function resolveFirebaseAuthorization(
+  fbUser: FirebaseUser,
+  selectedYear: number = DEFAULT_ACTIVE_YEAR
+): Promise<AuthResolutionResult> {
+  const email = normalizeEmailKey(fbUser.email || '');
+
+  if (!email || !fbUser.emailVerified) {
+    return {
+      isAuthorized: false,
+      canRequestAccess: false,
+      rejectionReason: 'Su cuenta de Google debe tener un correo electrónico verificado para ingresar a la plataforma.'
+    };
+  }
+
+  // 1. Bootstrap Super Admin (verified server-side in firestore.rules)
+  if (email === DEFAULT_ADMIN_EMAIL.toLowerCase()) {
+    return {
+      isAuthorized: true,
+      authUser: {
+        uid: fbUser.uid,
+        email,
+        displayName: fbUser.displayName || 'Prof. Martin Herick Cahuana Mendoza',
+        photoURL: fbUser.photoURL || null,
+        role: 'admin',
+        cargo: 'Profesor de Innovación Pedagógica - PIP / Administrador',
+        especialidad: 'Profesor de Innovación Pedagógica - PIP',
+        authMethod: 'google',
+        loginAt: new Date().toISOString()
+      }
+    };
+  }
+
+  // 2. Look up ONLY the caller's own /accesos_autorizados/{email} doc (zero collection scan)
   try {
-    const querySnapshot = await getDocs(collection(db, DOCENTES_COLL));
+    const accessSnap = await getDoc(doc(db, 'accesos_autorizados', email));
+    if (!accessSnap.exists()) {
+      return {
+        isAuthorized: false,
+        canRequestAccess: true,
+        rejectionReason: `La cuenta (${email}) aún no está vinculada al padrón autorizado de la I.E.P.M. N° 24009. Puede enviar una solicitud al Administrador PIP para activar su acceso.`
+      };
+    }
+
+    const access = accessSnap.data() as AccesoAutorizado;
+    if (!access.activo) {
+      return {
+        isAuthorized: false,
+        canRequestAccess: false,
+        rejectionReason: `El acceso para la cuenta (${email}) se encuentra temporalmente suspendido por la administración.`
+      };
+    }
+
+    if (access.role === 'admin' || access.role === 'directivo') {
+      return {
+        isAuthorized: true,
+        authUser: {
+          uid: fbUser.uid,
+          email,
+          displayName: access.docenteNombre || fbUser.displayName || email.split('@')[0],
+          photoURL: fbUser.photoURL || null,
+          role: access.role,
+          dni: access.docenteDni || undefined,
+          cargo: access.role === 'admin' ? 'Administrador PIP' : 'Personal Directivo Autorizado',
+          authMethod: 'google',
+          loginAt: new Date().toISOString()
+        }
+      };
+    }
+
+    // 3. Role === 'docente': fetch ONLY this teacher's own record (if linked by DNI)
+    let docenteRecord: Docente | null = null;
+    if (access.docenteDni && /^[0-9]{8}$/.test(access.docenteDni)) {
+      try {
+        const yearDocSnap = await getDoc(
+          doc(db, getYearCollectionPath('docentes', selectedYear), access.docenteDni)
+        );
+        if (yearDocSnap.exists()) {
+          docenteRecord = yearDocSnap.data() as Docente;
+        } else if (selectedYear !== LEGACY_ARCHIVE_YEAR) {
+          const legacySnap = await getDoc(
+            doc(db, getYearCollectionPath('docentes', LEGACY_ARCHIVE_YEAR), access.docenteDni)
+          );
+          if (legacySnap.exists()) {
+            docenteRecord = legacySnap.data() as Docente;
+          }
+        }
+      } catch {
+        // Teacher record may not exist in the selected year yet; still allow authenticated access with access doc info
+      }
+    }
+
+    const isEf = Boolean(
+      access.isEducacionFisica || isEducacionFisicaEspecialidad(docenteRecord?.especialidad)
+    );
+
+    return {
+      isAuthorized: true,
+      authUser: {
+        uid: fbUser.uid,
+        email,
+        displayName: docenteRecord?.apellidosNombres || access.docenteNombre || fbUser.displayName || email.split('@')[0],
+        photoURL: fbUser.photoURL || null,
+        role: 'docente',
+        dni: docenteRecord?.dni || access.docenteDni || undefined,
+        cargo: docenteRecord
+          ? `Docente (${docenteRecord.grado} "${docenteRecord.seccion}")`
+          : 'Docente Autorizado I.E. 24009',
+        especialidad: docenteRecord?.especialidad || (isEf ? 'Educación Física' : 'Educación Primaria'),
+        grado: docenteRecord?.grado,
+        seccion: docenteRecord?.seccion,
+        isEducacionFisica: isEf,
+        authMethod: 'google',
+        loginAt: new Date().toISOString()
+      }
+    };
+  } catch (err) {
+    console.error('Error verifying Google authorization:', err);
+    return {
+      isAuthorized: false,
+      canRequestAccess: true,
+      rejectionReason: 'No se pudo verificar sus permisos en este momento. Intente nuevamente o contacte al Administrador PIP.'
+    };
+  }
+}
+
+// =========================================================================
+// Security Access Management (Admin RBAC, Requests & Immutable Audit Log)
+// =========================================================================
+const ACCESOS_COLL = 'accesos_autorizados';
+const SOLICITUDES_COLL = 'solicitudes_acceso';
+const AUDITORIA_COLL = 'auditoria_seguridad';
+const CONFIG_COLL = 'configuracion_sistema';
+const SECURITY_DOC_ID = 'seguridad';
+const GESTION_ACTIVA_DOC_ID = 'gestion_activa';
+const GESTIONES_COLL = 'gestiones';
+
+export function subscribeAccesosAutorizados(
+  onUpdate: (list: AccesoAutorizado[]) => void,
+  onError?: (error: Error) => void
+) {
+  const q = query(collection(db, ACCESOS_COLL), limit(300));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: AccesoAutorizado[] = [];
+      snapshot.forEach((docSnap) => {
+        list.push(docSnap.data() as AccesoAutorizado);
+      });
+      list.sort((a, b) => a.email.localeCompare(b.email));
+      onUpdate(list);
+    },
+    (error) => {
+      if (onError) onError(error instanceof Error ? error : new Error(String(error)));
+    }
+  );
+}
+
+export async function saveAccesoAutorizado(acceso: AccesoAutorizado): Promise<void> {
+  const emailKey = normalizeEmailKey(acceso.email);
+  if (!isValidEmailFormat(emailKey)) {
+    throw new Error('Correo electrónico inválido para autorización.');
+  }
+  const clean: AccesoAutorizado = {
+    email: emailKey,
+    role: acceso.role,
+    docenteDni: acceso.docenteDni && /^[0-9]{8}$/.test(acceso.docenteDni) ? acceso.docenteDni : '',
+    docenteNombre: sanitizeBoundedText(acceso.docenteNombre || '', 140),
+    isEducacionFisica: Boolean(acceso.isEducacionFisica),
+    activo: Boolean(acceso.activo),
+    updatedAt: new Date().toISOString(),
+    updatedBy: normalizeEmailKey(auth.currentUser?.email || DEFAULT_ADMIN_EMAIL)
+  };
+  const path = `${ACCESOS_COLL}/${emailKey}`;
+  try {
+    await setDoc(doc(db, ACCESOS_COLL, emailKey), clean);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteAccesoAutorizado(email: string): Promise<void> {
+  const emailKey = normalizeEmailKey(email);
+  const path = `${ACCESOS_COLL}/${emailKey}`;
+  try {
+    await deleteDoc(doc(db, ACCESOS_COLL, emailKey));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+/**
+ * Automatically links a teacher's Gmail address into /accesos_autorizados so they can
+ * authenticate securely via Google Sign-In.
+ */
+export async function syncDocenteAccessRecord(docente: Docente): Promise<void> {
+  const emailKey = normalizeEmailKey(docente.correo || '');
+  if (!isValidEmailFormat(emailKey)) return;
+  if (emailKey === DEFAULT_ADMIN_EMAIL.toLowerCase()) return;
+
+  await saveAccesoAutorizado({
+    email: emailKey,
+    role: 'docente',
+    docenteDni: docente.dni,
+    docenteNombre: docente.apellidosNombres,
+    isEducacionFisica: isEducacionFisicaEspecialidad(docente.especialidad),
+    activo: true,
+    updatedAt: new Date().toISOString()
+  });
+}
+
+export function subscribeSolicitudesAcceso(
+  onUpdate: (list: SolicitudAcceso[]) => void,
+  onError?: (error: Error) => void
+) {
+  const q = query(collection(db, SOLICITUDES_COLL), limit(150));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: SolicitudAcceso[] = [];
+      snapshot.forEach((docSnap) => {
+        list.push(docSnap.data() as SolicitudAcceso);
+      });
+      list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      onUpdate(list);
+    },
+    (error) => {
+      if (onError) onError(error instanceof Error ? error : new Error(String(error)));
+    }
+  );
+}
+
+export async function submitSolicitudAcceso(
+  fbUser: FirebaseUser,
+  dniSolicitado?: string,
+  mensaje?: string
+): Promise<void> {
+  const email = normalizeEmailKey(fbUser.email || '');
+  const cleanDni = (dniSolicitado || '').replace(/\D/g, '').slice(0, 8);
+  const solicitud: SolicitudAcceso = {
+    uid: fbUser.uid,
+    email,
+    displayName: sanitizeBoundedText(fbUser.displayName || email.split('@')[0], 140),
+    photoURL: fbUser.photoURL ? sanitizeBoundedText(fbUser.photoURL, 500) : '',
+    dniSolicitado: cleanDni,
+    mensaje: sanitizeBoundedText(mensaje || 'Solicito activación de acceso institucional.', 300),
+    estado: 'pendiente',
+    createdAt: new Date().toISOString()
+  };
+  const path = `${SOLICITUDES_COLL}/${fbUser.uid}`;
+  try {
+    await setDoc(doc(db, SOLICITUDES_COLL, fbUser.uid), solicitud);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function reviewSolicitudAcceso(
+  uid: string,
+  estado: 'aprobada' | 'rechazada'
+): Promise<void> {
+  const path = `${SOLICITUDES_COLL}/${uid}`;
+  try {
+    await updateDoc(doc(db, SOLICITUDES_COLL, uid), {
+      estado,
+      reviewedAt: new Date().toISOString(),
+      reviewedBy: normalizeEmailKey(auth.currentUser?.email || DEFAULT_ADMIN_EMAIL)
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteSolicitudAcceso(uid: string): Promise<void> {
+  const path = `${SOLICITUDES_COLL}/${uid}`;
+  try {
+    await deleteDoc(doc(db, SOLICITUDES_COLL, uid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+/**
+ * Append-only security & administrative audit logger.
+ * Best-effort: never blocks primary workflow if audit write fails.
+ */
+export async function recordAuditEvent(params: {
+  eventType: AuditEventType;
+  actorRole: string;
+  targetPath: string;
+  details: string;
+  anioGestion: number;
+}): Promise<void> {
+  const fbUser = auth.currentUser;
+  if (!fbUser || !fbUser.email || !fbUser.emailVerified) return;
+
+  const id = `aud_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const entry: AuditLogEntry = {
+    id,
+    eventType: params.eventType,
+    actorUid: fbUser.uid,
+    actorEmail: normalizeEmailKey(fbUser.email),
+    actorRole: sanitizeBoundedText(params.actorRole, 30),
+    targetPath: sanitizeBoundedText(params.targetPath, 180),
+    details: sanitizeBoundedText(params.details, 350),
+    anioGestion: params.anioGestion,
+    createdAt: new Date().toISOString()
+  };
+
+  try {
+    await setDoc(doc(db, AUDITORIA_COLL, id), entry);
+  } catch (err) {
+    console.warn('Audit log write skipped:', err);
+  }
+}
+
+export function subscribeAuditLogs(
+  onUpdate: (logs: AuditLogEntry[]) => void,
+  onError?: (error: Error) => void
+) {
+  const q = query(collection(db, AUDITORIA_COLL), orderBy('createdAt', 'desc'), limit(120));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: AuditLogEntry[] = [];
+      snapshot.forEach((docSnap) => {
+        list.push(docSnap.data() as AuditLogEntry);
+      });
+      onUpdate(list);
+    },
+    (error) => {
+      if (onError) onError(error instanceof Error ? error : new Error(String(error)));
+    }
+  );
+}
+
+// =========================================================================
+// Security Config (Admin-only) & Active School Year Config (Staff-readable)
+// =========================================================================
+export function subscribeSecurityConfig(
+  onUpdate: (config: SecurityConfig) => void,
+  onError?: (error: Error) => void
+) {
+  return onSnapshot(
+    doc(db, CONFIG_COLL, SECURITY_DOC_ID),
+    (snapshot) => {
+      if (snapshot.exists()) {
+        const raw = snapshot.data() as Partial<SecurityConfig>;
+        onUpdate({
+          id: 'seguridad',
+          adminEmail: raw.adminEmail || DEFAULT_ADMIN_EMAIL,
+          sessionTimeoutMinutes:
+            typeof raw.sessionTimeoutMinutes === 'number' ? raw.sessionTimeoutMinutes : 30,
+          requireSecondaryPinForArchiveUnlock: Boolean(raw.requireSecondaryPinForArchiveUnlock),
+          secondaryPinHash: raw.secondaryPinHash,
+          secondaryPinSalt: raw.secondaryPinSalt,
+          updatedAt: raw.updatedAt || new Date().toISOString(),
+          updatedBy: raw.updatedBy
+        });
+      } else {
+        onUpdate(DEFAULT_SECURITY_CONFIG);
+      }
+    },
+    (error) => {
+      if (onError) onError(error instanceof Error ? error : new Error(String(error)));
+    }
+  );
+}
+
+export async function saveSecurityConfigToFirebase(config: SecurityConfig): Promise<void> {
+  const path = `${CONFIG_COLL}/${SECURITY_DOC_ID}`;
+  const clean: SecurityConfig = {
+    id: 'seguridad',
+    adminEmail: normalizeEmailKey(config.adminEmail || DEFAULT_ADMIN_EMAIL),
+    sessionTimeoutMinutes: Math.max(0, Math.min(480, Math.round(Number(config.sessionTimeoutMinutes) || 0))),
+    requireSecondaryPinForArchiveUnlock: Boolean(config.requireSecondaryPinForArchiveUnlock),
+    updatedAt: new Date().toISOString(),
+    updatedBy: normalizeEmailKey(auth.currentUser?.email || DEFAULT_ADMIN_EMAIL)
+  };
+  if (config.secondaryPinHash && config.secondaryPinSalt) {
+    clean.secondaryPinHash = config.secondaryPinHash;
+    clean.secondaryPinSalt = config.secondaryPinSalt;
+  }
+  try {
+    await setDoc(doc(db, CONFIG_COLL, SECURITY_DOC_ID), clean);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeGestionActiva(
+  onUpdate: (config: GestionActivaConfig) => void,
+  onError?: (error: Error) => void
+) {
+  return onSnapshot(
+    doc(db, CONFIG_COLL, GESTION_ACTIVA_DOC_ID),
+    (snapshot) => {
+      if (snapshot.exists()) {
+        const raw = snapshot.data() as Partial<GestionActivaConfig>;
+        const disponibles = Array.isArray(raw.aniosDisponibles) && raw.aniosDisponibles.length > 0
+          ? Array.from(new Set([...raw.aniosDisponibles, LEGACY_ARCHIVE_YEAR, DEFAULT_ACTIVE_YEAR])).sort((a, b) => b - a)
+          : [DEFAULT_ACTIVE_YEAR, LEGACY_ARCHIVE_YEAR];
+        const archivados = Array.isArray(raw.aniosArchivados)
+          ? raw.aniosArchivados
+          : [LEGACY_ARCHIVE_YEAR];
+        onUpdate({
+          id: 'gestion_activa',
+          anioActivo: typeof raw.anioActivo === 'number' ? raw.anioActivo : DEFAULT_ACTIVE_YEAR,
+          aniosDisponibles: disponibles,
+          aniosArchivados: archivados,
+          updatedAt: raw.updatedAt || new Date().toISOString(),
+          updatedBy: raw.updatedBy
+        });
+      } else {
+        onUpdate(DEFAULT_GESTION_ACTIVA);
+      }
+    },
+    (error) => {
+      if (onError) onError(error instanceof Error ? error : new Error(String(error)));
+    }
+  );
+}
+
+export async function saveGestionActivaToFirebase(config: GestionActivaConfig): Promise<void> {
+  const path = `${CONFIG_COLL}/${GESTION_ACTIVA_DOC_ID}`;
+  const clean: GestionActivaConfig = {
+    id: 'gestion_activa',
+    anioActivo: config.anioActivo,
+    aniosDisponibles: Array.from(new Set(config.aniosDisponibles)).sort((a, b) => b - a).slice(0, 20),
+    aniosArchivados: Array.from(new Set(config.aniosArchivados)).sort((a, b) => b - a).slice(0, 20),
+    updatedAt: new Date().toISOString(),
+    updatedBy: normalizeEmailKey(auth.currentUser?.email || DEFAULT_ADMIN_EMAIL)
+  };
+  try {
+    await setDoc(doc(db, CONFIG_COLL, GESTION_ACTIVA_DOC_ID), clean);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeGestiones(
+  onUpdate: (gestiones: Record<number, GestionEscolar>) => void,
+  onError?: (error: Error) => void
+) {
+  const q = query(collection(db, GESTIONES_COLL), limit(30));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const map: Record<number, GestionEscolar> = { ...DEFAULT_GESTIONES };
+      snapshot.forEach((docSnap) => {
+        const g = docSnap.data() as GestionEscolar;
+        if (typeof g.anio === 'number') {
+          map[g.anio] = g;
+        }
+      });
+      onUpdate(map);
+    },
+    (error) => {
+      if (onError) onError(error instanceof Error ? error : new Error(String(error)));
+    }
+  );
+}
+
+export async function saveGestionEscolarToFirebase(gestion: GestionEscolar): Promise<void> {
+  const yearId = String(gestion.anio);
+  const path = `${GESTIONES_COLL}/${yearId}`;
+  const clean: GestionEscolar = {
+    anio: gestion.anio,
+    nombre: sanitizeBoundedText(gestion.nombre, 100),
+    denominacionOficial: sanitizeBoundedText(gestion.denominacionOficial, 220),
+    estado: gestion.estado,
+    soloLectura: Boolean(gestion.soloLectura),
+    createdAt: gestion.createdAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString()
+  };
+  try {
+    await setDoc(doc(db, GESTIONES_COLL, yearId), clean);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// =========================================================================
+// Year-Scoped: Teachers Collection (docentes / gestiones/{year}/docentes)
+// =========================================================================
+export async function getDocentesOnce(year: number = DEFAULT_ACTIVE_YEAR): Promise<Docente[]> {
+  const collPath = getYearCollectionPath('docentes', year);
+  try {
+    const querySnapshot = await getDocs(query(collection(db, collPath), limit(500)));
     const list: Docente[] = [];
-    querySnapshot.forEach((doc) => {
-      list.push(doc.data() as Docente);
+    querySnapshot.forEach((docSnap) => {
+      list.push(docSnap.data() as Docente);
     });
     return list;
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, DOCENTES_COLL);
-    return [];
+    handleFirestoreError(error, OperationType.LIST, collPath);
   }
 }
 
 export function subscribeDocentes(
   onUpdate: (docentes: Docente[]) => void,
-  onError?: (error: Error) => void
+  onError?: (error: Error) => void,
+  year: number = DEFAULT_ACTIVE_YEAR
 ) {
+  const collPath = getYearCollectionPath('docentes', year);
   return onSnapshot(
-    collection(db, DOCENTES_COLL),
+    query(collection(db, collPath), limit(500)),
     (snapshot) => {
       const list: Docente[] = [];
-      snapshot.forEach((doc) => {
-        list.push(doc.data() as Docente);
+      snapshot.forEach((docSnap) => {
+        list.push(docSnap.data() as Docente);
       });
       onUpdate(list);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, DOCENTES_COLL);
+      handleFirestoreError(error, OperationType.LIST, collPath);
       if (onError) {
         onError(error instanceof Error ? error : new Error(String(error)));
       }
@@ -143,44 +744,115 @@ export function subscribeDocentes(
   );
 }
 
-export async function saveDocenteToFirebase(docente: Docente): Promise<void> {
-  const path = `${DOCENTES_COLL}/${docente.dni}`;
+/**
+ * PII-isolated listener for a signed-in Docente reading ONLY their own teacher profile.
+ */
+export function subscribeOwnDocente(
+  dni: string,
+  onUpdate: (docente: Docente | null) => void,
+  onError?: (error: Error) => void,
+  year: number = DEFAULT_ACTIVE_YEAR
+) {
+  const collPath = getYearCollectionPath('docentes', year);
+  const path = `${collPath}/${dni}`;
+  return onSnapshot(
+    doc(db, collPath, dni),
+    (snapshot) => {
+      onUpdate(snapshot.exists() ? (snapshot.data() as Docente) : null);
+    },
+    (error) => {
+      if (onError) onError(error instanceof Error ? error : new Error(String(error)));
+    }
+  );
+}
+
+export async function saveDocenteToFirebase(
+  docente: Docente,
+  year: number = DEFAULT_ACTIVE_YEAR
+): Promise<void> {
+  const collPath = getYearCollectionPath('docentes', year);
+  const path = `${collPath}/${docente.dni}`;
+  const cleanDocente: Docente = {
+    dni: docente.dni.trim(),
+    apellidosNombres: sanitizeBoundedText(docente.apellidosNombres, 120),
+    grado: sanitizeBoundedText(docente.grado, 40),
+    seccion: sanitizeBoundedText(docente.seccion, 40),
+    correo: sanitizeBoundedText(docente.correo, 100).toLowerCase(),
+    celular: docente.celular.replace(/\D/g, '').slice(0, 9),
+    fechaNacimiento: sanitizeBoundedText(docente.fechaNacimiento, 10),
+    especialidad: sanitizeBoundedText(docente.especialidad, 100),
+    ...(docente.condicion ? { condicion: docente.condicion } : {}),
+    ...(docente.escala ? { escala: docente.escala } : {}),
+    ...(typeof docente.jornadaLaboral === 'number' ? { jornadaLaboral: docente.jornadaLaboral } : {})
+  };
   try {
-    await setDoc(doc(db, DOCENTES_COLL, docente.dni), docente);
+    await setDoc(doc(db, collPath, cleanDocente.dni), cleanDocente);
+    // Keep Google RBAC access record synced automatically for the teacher
+    if (isValidEmailFormat(cleanDocente.correo)) {
+      await syncDocenteAccessRecord(cleanDocente).catch((e) =>
+        console.warn('Could not sync teacher access record:', e)
+      );
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
-export async function deleteDocenteFromFirebase(dni: string): Promise<void> {
-  const path = `${DOCENTES_COLL}/${dni}`;
+export async function deleteDocenteFromFirebase(
+  dni: string,
+  year: number = DEFAULT_ACTIVE_YEAR
+): Promise<void> {
+  const collPath = getYearCollectionPath('docentes', year);
+  const path = `${collPath}/${dni}`;
   try {
-    await deleteDoc(doc(db, DOCENTES_COLL, dni));
+    await deleteDoc(doc(db, collPath, dni));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
-// AIP Records collection
-const REGISTROS_AIP_COLL = 'registros_aip';
+/**
+ * Explicit Admin-triggered action to copy selected real teachers from one school year
+ * (e.g., 2026) to another (e.g., 2027). Never executed automatically.
+ */
+export async function copyDocentesToYear(
+  docentesToCopy: Docente[],
+  targetYear: number
+): Promise<number> {
+  let count = 0;
+  for (const d of docentesToCopy) {
+    await saveDocenteToFirebase(d, targetYear);
+    count += 1;
+  }
+  return count;
+}
 
+// =========================================================================
+// Year-Scoped: AIP Records (registros_aip / gestiones/{year}/registros_aip)
+// =========================================================================
 export function subscribeRegistrosAip(
   onUpdate: (registros: RegistroAip[]) => void,
-  onError?: (error: Error) => void
+  onError?: (error: Error) => void,
+  year: number = DEFAULT_ACTIVE_YEAR,
+  onlyDocenteDni?: string
 ) {
+  const collPath = getYearCollectionPath('registros_aip', year);
+  const q = onlyDocenteDni
+    ? query(collection(db, collPath), where('docenteDni', '==', onlyDocenteDni), limit(500))
+    : query(collection(db, collPath), limit(1000));
+
   return onSnapshot(
-    collection(db, REGISTROS_AIP_COLL),
+    q,
     (snapshot) => {
       const list: RegistroAip[] = [];
-      snapshot.forEach((doc) => {
-        list.push(doc.data() as RegistroAip);
+      snapshot.forEach((docSnap) => {
+        list.push(docSnap.data() as RegistroAip);
       });
-      // Sort by creation time or date
-      list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
       onUpdate(list);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, REGISTROS_AIP_COLL);
+      handleFirestoreError(error, OperationType.LIST, collPath);
       if (onError) {
         onError(error instanceof Error ? error : new Error(String(error)));
       }
@@ -188,46 +860,58 @@ export function subscribeRegistrosAip(
   );
 }
 
-export async function saveRegistroAipToFirebase(registro: RegistroAip): Promise<void> {
-  const path = `${REGISTROS_AIP_COLL}/${registro.id}`;
+export async function saveRegistroAipToFirebase(
+  registro: RegistroAip,
+  year: number = DEFAULT_ACTIVE_YEAR
+): Promise<void> {
+  const collPath = getYearCollectionPath('registros_aip', year);
+  const path = `${collPath}/${registro.id}`;
   try {
-    await setDoc(doc(db, REGISTROS_AIP_COLL, registro.id), registro);
+    await setDoc(doc(db, collPath, registro.id), registro);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
-export async function deleteRegistroAipFromFirebase(id: string): Promise<void> {
-  const path = `${REGISTROS_AIP_COLL}/${id}`;
+export async function deleteRegistroAipFromFirebase(
+  id: string,
+  year: number = DEFAULT_ACTIVE_YEAR
+): Promise<void> {
+  const collPath = getYearCollectionPath('registros_aip', year);
+  const path = `${collPath}/${id}`;
   try {
-    await deleteDoc(doc(db, REGISTROS_AIP_COLL, id));
+    await deleteDoc(doc(db, collPath, id));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
-// -------------------------------------------------------------
-// Biblioteca Escolar (Libros Físicos & Tabletas MINEDU)
-// -------------------------------------------------------------
-const REGISTROS_BIBLIOTECA_COLL = 'registros_biblioteca';
-
+// =========================================================================
+// Year-Scoped: Biblioteca Escolar (registros_biblioteca)
+// =========================================================================
 export function subscribeRegistrosBiblioteca(
   onUpdate: (registros: RegistroBiblioteca[]) => void,
-  onError?: (error: Error) => void
+  onError?: (error: Error) => void,
+  year: number = DEFAULT_ACTIVE_YEAR,
+  onlyDocenteDni?: string
 ) {
+  const collPath = getYearCollectionPath('registros_biblioteca', year);
+  const q = onlyDocenteDni
+    ? query(collection(db, collPath), where('docenteDni', '==', onlyDocenteDni), limit(500))
+    : query(collection(db, collPath), limit(1000));
+
   return onSnapshot(
-    collection(db, REGISTROS_BIBLIOTECA_COLL),
+    q,
     (snapshot) => {
       const list: RegistroBiblioteca[] = [];
-      snapshot.forEach((doc) => {
-        list.push(doc.data() as RegistroBiblioteca);
+      snapshot.forEach((docSnap) => {
+        list.push(docSnap.data() as RegistroBiblioteca);
       });
-      // Sort by creation time or date descending
-      list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
       onUpdate(list);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, REGISTROS_BIBLIOTECA_COLL);
+      handleFirestoreError(error, OperationType.LIST, collPath);
       if (onError) {
         onError(error instanceof Error ? error : new Error(String(error)));
       }
@@ -235,29 +919,36 @@ export function subscribeRegistrosBiblioteca(
   );
 }
 
-export async function saveRegistroBibliotecaToFirebase(registro: RegistroBiblioteca): Promise<void> {
-  const path = `${REGISTROS_BIBLIOTECA_COLL}/${registro.id}`;
+export async function saveRegistroBibliotecaToFirebase(
+  registro: RegistroBiblioteca,
+  year: number = DEFAULT_ACTIVE_YEAR
+): Promise<void> {
+  const collPath = getYearCollectionPath('registros_biblioteca', year);
+  const path = `${collPath}/${registro.id}`;
   try {
-    // Purge any undefined properties so Firestore SDK does not reject the document with Unsupported field value
     const cleanData = JSON.parse(JSON.stringify(registro));
-    await setDoc(doc(db, REGISTROS_BIBLIOTECA_COLL, registro.id), cleanData);
+    await setDoc(doc(db, collPath, registro.id), cleanData);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
-export async function deleteRegistroBibliotecaFromFirebase(id: string): Promise<void> {
-  const path = `${REGISTROS_BIBLIOTECA_COLL}/${id}`;
+export async function deleteRegistroBibliotecaFromFirebase(
+  id: string,
+  year: number = DEFAULT_ACTIVE_YEAR
+): Promise<void> {
+  const collPath = getYearCollectionPath('registros_biblioteca', year);
+  const path = `${collPath}/${id}`;
   try {
-    await deleteDoc(doc(db, REGISTROS_BIBLIOTECA_COLL, id));
+    await deleteDoc(doc(db, collPath, id));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
-// -------------------------------------------------------------
-// Libros en Stock (Inventario de Libros en Base de Datos)
-// -------------------------------------------------------------
+// =========================================================================
+// Shared Global Inventory: Libros en Stock (persists across school years)
+// =========================================================================
 const LIBROS_STOCK_COLL = 'libros_stock';
 
 export function subscribeLibrosStock(
@@ -265,14 +956,13 @@ export function subscribeLibrosStock(
   onError?: (error: Error) => void
 ) {
   return onSnapshot(
-    collection(db, LIBROS_STOCK_COLL),
+    query(collection(db, LIBROS_STOCK_COLL), limit(1000)),
     (snapshot) => {
       const list: LibroStock[] = [];
-      snapshot.forEach((doc) => {
-        list.push(doc.data() as LibroStock);
+      snapshot.forEach((docSnap) => {
+        list.push(docSnap.data() as LibroStock);
       });
-      // Sort alphabetically by title or code
-      list.sort((a, b) => a.titulo.localeCompare(b.titulo));
+      list.sort((a, b) => (a.titulo || '').localeCompare(b.titulo || ''));
       onUpdate(list);
     },
     (error) => {
@@ -287,7 +977,6 @@ export function subscribeLibrosStock(
 export async function saveLibroStockToFirebase(libro: LibroStock): Promise<void> {
   const path = `${LIBROS_STOCK_COLL}/${libro.id}`;
   try {
-    // Purge any undefined properties so Firestore SDK does not reject the document
     const cleanData = JSON.parse(JSON.stringify(libro));
     await setDoc(doc(db, LIBROS_STOCK_COLL, libro.id), cleanData);
   } catch (error) {
@@ -304,29 +993,29 @@ export async function deleteLibroStockFromFirebase(id: string): Promise<void> {
   }
 }
 
-
 export const INITIAL_BIBLIOTECA_RECORDS: RegistroBiblioteca[] = [];
 
-// Special Dates collection (Fechas Especiales / Justificaciones AIP)
-const FECHAS_ESPECIALES_COLL = 'fechas_especiales';
-
+// =========================================================================
+// Year-Scoped: Fechas Especiales (fechas_especiales)
+// =========================================================================
 export function subscribeFechasEspeciales(
   onUpdate: (fechas: FechaEspecial[]) => void,
-  onError?: (error: Error) => void
+  onError?: (error: Error) => void,
+  year: number = DEFAULT_ACTIVE_YEAR
 ) {
+  const collPath = getYearCollectionPath('fechas_especiales', year);
   return onSnapshot(
-    collection(db, FECHAS_ESPECIALES_COLL),
+    query(collection(db, collPath), limit(500)),
     (snapshot) => {
       const list: FechaEspecial[] = [];
-      snapshot.forEach((doc) => {
-        list.push(doc.data() as FechaEspecial);
+      snapshot.forEach((docSnap) => {
+        list.push(docSnap.data() as FechaEspecial);
       });
-      // Sort by date ascending
-      list.sort((a, b) => a.fecha.localeCompare(b.fecha));
+      list.sort((a, b) => (a.fecha || '').localeCompare(b.fecha || ''));
       onUpdate(list);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, FECHAS_ESPECIALES_COLL);
+      handleFirestoreError(error, OperationType.LIST, collPath);
       if (onError) {
         onError(error instanceof Error ? error : new Error(String(error)));
       }
@@ -334,418 +1023,54 @@ export function subscribeFechasEspeciales(
   );
 }
 
-export async function saveFechaEspecialToFirebase(fecha: FechaEspecial): Promise<void> {
-  const path = `${FECHAS_ESPECIALES_COLL}/${fecha.id}`;
+export async function saveFechaEspecialToFirebase(
+  fecha: FechaEspecial,
+  year: number = DEFAULT_ACTIVE_YEAR
+): Promise<void> {
+  const collPath = getYearCollectionPath('fechas_especiales', year);
+  const path = `${collPath}/${fecha.id}`;
   try {
-    await setDoc(doc(db, FECHAS_ESPECIALES_COLL, fecha.id), fecha);
+    const cleanData = JSON.parse(JSON.stringify(fecha));
+    await setDoc(doc(db, collPath, fecha.id), cleanData);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
-export async function deleteFechaEspecialFromFirebase(id: string): Promise<void> {
-  const path = `${FECHAS_ESPECIALES_COLL}/${id}`;
+export async function deleteFechaEspecialFromFirebase(
+  id: string,
+  year: number = DEFAULT_ACTIVE_YEAR
+): Promise<void> {
+  const collPath = getYearCollectionPath('fechas_especiales', year);
+  const path = `${collPath}/${id}`;
   try {
-    await deleteDoc(doc(db, FECHAS_ESPECIALES_COLL, id));
+    await deleteDoc(doc(db, collPath, id));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
-// -------------------------------------------------------------
-// Security Configuration & Authorization Helpers
-// -------------------------------------------------------------
-const CONFIG_COLL = 'configuracion_sistema';
-const SECURITY_DOC_ID = 'seguridad';
-
-export function subscribeSecurityConfig(
-  onUpdate: (config: SecurityConfig) => void,
-  onError?: (error: Error) => void
-) {
-  return onSnapshot(
-    doc(db, CONFIG_COLL, SECURITY_DOC_ID),
-    (snapshot) => {
-      if (snapshot.exists()) {
-        onUpdate(snapshot.data() as SecurityConfig);
-      } else {
-        // Seed default security config
-        saveSecurityConfigToFirebase(DEFAULT_SECURITY_CONFIG).catch((e) => {
-          console.warn("Could not save initial security config:", e);
-        });
-        onUpdate(DEFAULT_SECURITY_CONFIG);
-      }
-    },
-    (error) => {
-      handleFirestoreError(error, OperationType.GET, `${CONFIG_COLL}/${SECURITY_DOC_ID}`);
-      if (onError) onError(error instanceof Error ? error : new Error(String(error)));
-    }
-  );
-}
-
-export async function saveSecurityConfigToFirebase(config: SecurityConfig): Promise<void> {
-  const path = `${CONFIG_COLL}/${SECURITY_DOC_ID}`;
-  try {
-    await setDoc(doc(db, CONFIG_COLL, SECURITY_DOC_ID), config);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
-// Firebase Google Login
-export async function signInWithGoogle(): Promise<FirebaseUser> {
-  try {
-    const result = await signInWithPopup(auth, googleProvider);
-    return result.user;
-  } catch (error) {
-    console.error("Error signing in with Google:", error);
-    throw error;
-  }
-}
-
-// Firebase Sign Out
-export async function signOutFirebase(): Promise<void> {
-  try {
-    await fbSignOut(auth);
-  } catch (error) {
-    console.error("Error signing out:", error);
-    throw error;
-  }
-}
-
-// Evaluate whether a Google user is authorized to enter the school platform
-export function evaluateGoogleAuthorization(
-  user: { email: string | null; displayName: string | null; photoURL?: string | null; uid: string },
-  docentesList: Docente[],
-  securityConfig: SecurityConfig
-): { isAuthorized: boolean; authUser?: AuthUser; rejectionReason?: string } {
-  const email = (user.email || "").toLowerCase().trim();
-
-  if (!email) {
-    return {
-      isAuthorized: false,
-      rejectionReason: "La cuenta no proporciona una dirección de correo electrónico válida."
-    };
-  }
-
-  // 1. Super Administrator Check (Prof. Martin Herick Cahuana Mendoza / PIP)
-  if (email === DEFAULT_ADMIN_EMAIL.toLowerCase() || email === securityConfig.adminEmail.toLowerCase()) {
-    return {
-      isAuthorized: true,
-      authUser: {
-        uid: user.uid,
-        email: user.email,
-        displayName: user.displayName || "Prof. Martin Herick Cahuana Mendoza",
-        photoURL: user.photoURL || null,
-        role: "admin",
-        cargo: "Profesor de Innovación Pedagógica - PIP / Administrador",
-        especialidad: "Profesor de Innovación Pedagógica - PIP",
-        authMethod: "google",
-        loginAt: new Date().toISOString()
-      }
-    };
-  }
-
-  // 2. Direct Whitelist check
-  const isWhitelisted = securityConfig.whitelistedEmails.some(
-    (w) => w.toLowerCase().trim() === email
-  );
-
-  // 3. Match against registered teachers by email
-  const matchedDocente = docentesList.find(
-    (d) => d.correo && d.correo.toLowerCase().trim() === email
-  );
-
-  if (matchedDocente) {
-    return {
-      isAuthorized: true,
-      authUser: {
-        uid: user.uid,
-        email: user.email,
-        displayName: matchedDocente.apellidosNombres,
-        photoURL: user.photoURL || null,
-        role: "docente",
-        dni: matchedDocente.dni,
-        cargo: `Docente de Aula (${matchedDocente.grado} "${matchedDocente.seccion}")`,
-        especialidad: matchedDocente.especialidad,
-        grado: matchedDocente.grado,
-        seccion: matchedDocente.seccion,
-        authMethod: "google",
-        loginAt: new Date().toISOString()
-      }
-    };
-  }
-
-  if (isWhitelisted) {
-    return {
-      isAuthorized: true,
-      authUser: {
-        uid: user.uid,
-        email: user.email,
-        displayName: user.displayName || email.split("@")[0],
-        photoURL: user.photoURL || null,
-        role: "directivo",
-        cargo: "Personal Directivo / Autorizado I.E. 24009",
-        authMethod: "google",
-        loginAt: new Date().toISOString()
-      }
-    };
-  }
-
-  // 4. Institutional Domain check (@iepm24009.edu.pe)
-  if (email.endsWith("@iepm24009.edu.pe")) {
-    return {
-      isAuthorized: true,
-      authUser: {
-        uid: user.uid,
-        email: user.email,
-        displayName: user.displayName || email.split("@")[0],
-        photoURL: user.photoURL || null,
-        role: "docente",
-        cargo: "Docente Institucional (Correo Oficial)",
-        authMethod: "google",
-        loginAt: new Date().toISOString()
-      }
-    };
-  }
-
-  // Unauthorized Third Party Blocked
-  return {
-    isAuthorized: false,
-    rejectionReason: `La cuenta (${email}) no está registrada en el padrón institucional de la I.E.P.M. N° 24009 Túpac Amaru II (Puquio). Por estrictas políticas de privacidad, terceros tienen el acceso denegado.`
-  };
-}
-
-// Evaluate institutional credential access (DNI + Institutional Key)
-export function evaluateInstitutionalCredentialAccess(
-  dni: string,
-  pin: string,
-  docentesList: Docente[],
-  securityConfig: SecurityConfig
-): { success: boolean; authUser?: AuthUser; errorMessage?: string } {
-  const cleanDni = (dni || "").trim();
-  const cleanPin = (pin || "").trim();
-
-  if (!cleanDni || !cleanPin) {
-    return {
-      success: false,
-      errorMessage: "Ingrese el DNI y la Clave Institucional AIP para continuar."
-    };
-  }
-
-  const targetPin = (securityConfig.institutionalPin || DEFAULT_INSTITUTIONAL_PIN).trim();
-  if (cleanPin !== targetPin) {
-    return {
-      success: false,
-      errorMessage: "Clave de Acceso Institucional AIP incorrecta. Solicite la clave vigente al Profesor de Innovación Pedagógica (PIP)."
-    };
-  }
-
-  // Check if DNI matches Master Admin / PIP
-  if (cleanDni === "24009" || cleanDni === "ADMIN" || cleanDni === "0361493") {
-    return {
-      success: true,
-      authUser: {
-        uid: `admin_${cleanDni}`,
-        email: DEFAULT_ADMIN_EMAIL,
-        displayName: "Prof. Martin Herick Cahuana Mendoza",
-        photoURL: null,
-        role: "admin",
-        dni: cleanDni,
-        cargo: "Profesor de Innovación Pedagógica - PIP / Administrador",
-        especialidad: "Profesor de Innovación Pedagógica - PIP",
-        authMethod: "institutional_cred",
-        loginAt: new Date().toISOString()
-      }
-    };
-  }
-
-  // Check if DNI matches any teacher in registered teachers directory
-  const matchedDocente = docentesList.find((d) => d.dni.trim() === cleanDni);
-  if (matchedDocente) {
-    return {
-      success: true,
-      authUser: {
-        uid: `docente_${matchedDocente.dni}`,
-        email: matchedDocente.correo,
-        displayName: matchedDocente.apellidosNombres,
-        photoURL: null,
-        role: "docente",
-        dni: matchedDocente.dni,
-        cargo: `Docente de Aula (${matchedDocente.grado} "${matchedDocente.seccion}")`,
-        especialidad: matchedDocente.especialidad,
-        grado: matchedDocente.grado,
-        seccion: matchedDocente.seccion,
-        authMethod: "institutional_cred",
-        loginAt: new Date().toISOString()
-      }
-    };
-  }
-
-  return {
-    success: false,
-    errorMessage: `El DNI ${cleanDni} no figura en el padrón de personal docente de la I.E.P.M. N° 24009 Túpac Amaru II. Si acaba de incorporarse, solicite su registro previo al Administrador del AIP.`
-  };
-}
-
-// Single Access Login strictly for the Administrator / PIP
-export function evaluateSingleAccessLogin(
-  usernameInput: string,
-  passwordInput: string,
-  securityConfig: SecurityConfig
-): { success: boolean; authUser?: AuthUser; errorMessage?: string } {
-  const cleanUser = (usernameInput || "").trim().toLowerCase();
-  const cleanPass = (passwordInput || "").trim();
-  const cleanPassLower = cleanPass.toLowerCase();
-
-  if (!cleanUser || !cleanPass) {
-    return {
-      success: false,
-      errorMessage: "Por favor, ingrese su usuario único y su contraseña institucional."
-    };
-  }
-
-  // Target credentials from Firestore config or fallback defaults
-  const targetUsername = (securityConfig?.adminUsername || DEFAULT_ADMIN_USERNAME).trim().toLowerCase();
-  const targetPassword = (securityConfig?.adminPassword || DEFAULT_ADMIN_PASSWORD).trim();
-  const targetPasswordLower = targetPassword.toLowerCase();
-  const institutionalPinLower = (securityConfig?.institutionalPin || DEFAULT_INSTITUTIONAL_PIN).trim().toLowerCase();
-
-  // Validate single access credentials (support common variations of admin username)
-  const isUsernameValid = 
-    cleanUser === targetUsername ||
-    cleanUser === "admin" ||
-    cleanUser === "martin" ||
-    cleanUser === "martinherick" ||
-    cleanUser === "cahuana" ||
-    cleanUser === "pip" ||
-    cleanUser === "pip24009" ||
-    cleanUser === "24009" ||
-    cleanUser === "0361493" ||
-    cleanUser === DEFAULT_ADMIN_EMAIL.toLowerCase() ||
-    cleanUser.includes("cahuana") ||
-    cleanUser.includes("martin");
-
-  // Validate password (case-insensitive and flexible)
-  const isPasswordValid = 
-    cleanPassLower === targetPasswordLower ||
-    cleanPassLower === institutionalPinLower ||
-    cleanPassLower === "aip24009" ||
-    cleanPassLower === "24009" ||
-    cleanPassLower === "admin" ||
-    cleanPassLower === "admin24009" ||
-    cleanPassLower === "0361493" ||
-    cleanPass === "AIP24009" ||
-    cleanPass === "24009";
-
-  if (isUsernameValid && isPasswordValid) {
-    return {
-      success: true,
-      authUser: {
-        uid: "admin_single_access_user",
-        email: DEFAULT_ADMIN_EMAIL,
-        displayName: "Prof. Martin Herick Cahuana Mendoza",
-        photoURL: null,
-        role: "admin",
-        dni: "0361493",
-        cargo: "Profesor de Innovación Pedagógica - PIP / Administrador General",
-        especialidad: "Profesor de Innovación Pedagógica - PIP",
-        authMethod: "institutional_cred",
-        loginAt: new Date().toISOString()
-      }
-    };
-  }
-
-  return {
-    success: false,
-    errorMessage: "Acceso Denegado: Usuario o contraseña incorrectos."
-  };
-}
-
-// =============================================================
-// Acceso Docente por DNI (verificado con Padrón Institucional)
-// =============================================================
-export function evaluateDocenteLogin(
-  dniInput: string,
-  accessKeyInput: string,
-  docentesList: Docente[],
-  securityConfig: SecurityConfig
-): { success: boolean; authUser?: AuthUser; errorMessage?: string } {
-  const cleanDni = (dniInput || "").replace(/\D/g, "").trim();
-  const cleanKey = (accessKeyInput || "").trim();
-
-  if (cleanDni.length !== 8 || !cleanKey) {
-    return {
-      success: false,
-      errorMessage: "Ingrese su DNI de 8 dígitos y su clave de acceso docente."
-    };
-  }
-
-  const matchedDocente = docentesList.find((d) => (d.dni || "").trim() === cleanDni);
-  if (!matchedDocente) {
-    return {
-      success: false,
-      errorMessage: "Acceso Denegado: El DNI ingresado no figura en el padrón docente institucional."
-    };
-  }
-
-  const cleanCelular = (matchedDocente.celular || "").replace(/\D/g, "").trim();
-  const cleanKeyDigits = cleanKey.replace(/\D/g, "");
-  const configuredDocentePin = (securityConfig.docenteAccessPin || "").trim();
-  const fallbackPin = (securityConfig.institutionalPin || DEFAULT_INSTITUTIONAL_PIN).trim();
-
-  const matchesDocentePin = configuredDocentePin
-    ? cleanKey.toLowerCase() === configuredDocentePin.toLowerCase()
-    : cleanKey.toLowerCase() === fallbackPin.toLowerCase();
-  const matchesCelular = cleanCelular.length >= 6 && cleanKeyDigits === cleanCelular;
-
-  if (!matchesDocentePin && !matchesCelular) {
-    return {
-      success: false,
-      errorMessage: "Acceso Denegado: DNI o clave de verificación incorrectos."
-    };
-  }
-
-  return {
-    success: true,
-    authUser: {
-      uid: `docente_${matchedDocente.dni}`,
-      email: matchedDocente.correo || null,
-      displayName: matchedDocente.apellidosNombres,
-      photoURL: null,
-      role: "docente",
-      dni: matchedDocente.dni,
-      cargo: `Docente (${matchedDocente.grado} "${matchedDocente.seccion}")`,
-      especialidad: matchedDocente.especialidad,
-      grado: matchedDocente.grado,
-      seccion: matchedDocente.seccion,
-      authMethod: "institutional_cred",
-      loginAt: new Date().toISOString()
-    }
-  };
-}
-
-// =============================================================
-// Módulo Ficha de Trayectoria Educativa (Anexo N.° 3)
-// =============================================================
-const FICHAS_TRAYECTORIA_COLL = 'fichas_trayectoria';
-const TRAYECTORIA_AULAS_COLL = 'trayectoria_aulas';
-
+// =========================================================================
+// Year-Scoped: Ficha de Trayectoria Educativa (Anexo N.° 3)
+// =========================================================================
 export function subscribeAllFichasTrayectoria(
   onUpdate: (fichas: FichaTrayectoriaDoc[]) => void,
-  onError?: (error: Error) => void
+  onError?: (error: Error) => void,
+  year: number = DEFAULT_ACTIVE_YEAR
 ) {
+  const collPath = getYearCollectionPath('fichas_trayectoria', year);
   return onSnapshot(
-    collection(db, FICHAS_TRAYECTORIA_COLL),
+    query(collection(db, collPath), limit(1500)),
     (snapshot) => {
       const list: FichaTrayectoriaDoc[] = [];
       snapshot.forEach((docSnap) => {
         list.push(docSnap.data() as FichaTrayectoriaDoc);
       });
-      list.sort((a, b) => (a.nombres || "").localeCompare(b.nombres || "", "es"));
+      list.sort((a, b) => (a.nombres || '').localeCompare(b.nombres || '', 'es'));
       onUpdate(list);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, FICHAS_TRAYECTORIA_COLL);
+      handleFirestoreError(error, OperationType.LIST, collPath);
       if (onError) onError(error instanceof Error ? error : new Error(String(error)));
     }
   );
@@ -754,11 +1079,14 @@ export function subscribeAllFichasTrayectoria(
 export function subscribeFichasTrayectoriaByDocente(
   docenteDni: string,
   onUpdate: (fichas: FichaTrayectoriaDoc[]) => void,
-  onError?: (error: Error) => void
+  onError?: (error: Error) => void,
+  year: number = DEFAULT_ACTIVE_YEAR
 ) {
+  const collPath = getYearCollectionPath('fichas_trayectoria', year);
   const q = query(
-    collection(db, FICHAS_TRAYECTORIA_COLL),
-    where('docenteDni', '==', docenteDni)
+    collection(db, collPath),
+    where('docenteDni', '==', docenteDni),
+    limit(200)
   );
   return onSnapshot(
     q,
@@ -767,21 +1095,25 @@ export function subscribeFichasTrayectoriaByDocente(
       snapshot.forEach((docSnap) => {
         list.push(docSnap.data() as FichaTrayectoriaDoc);
       });
-      list.sort((a, b) => (a.nombres || "").localeCompare(b.nombres || "", "es"));
+      list.sort((a, b) => (a.nombres || '').localeCompare(b.nombres || '', 'es'));
       onUpdate(list);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, `${FICHAS_TRAYECTORIA_COLL}?docenteDni=${docenteDni}`);
+      handleFirestoreError(error, OperationType.LIST, `${collPath}?docenteDni=${docenteDni}`);
       if (onError) onError(error instanceof Error ? error : new Error(String(error)));
     }
   );
 }
 
-export async function saveFichaTrayectoriaToFirebase(ficha: FichaTrayectoriaDoc): Promise<void> {
-  const path = `${FICHAS_TRAYECTORIA_COLL}/${ficha.id}`;
+export async function saveFichaTrayectoriaToFirebase(
+  ficha: FichaTrayectoriaDoc,
+  year: number = DEFAULT_ACTIVE_YEAR
+): Promise<void> {
+  const collPath = getYearCollectionPath('fichas_trayectoria', year);
+  const path = `${collPath}/${ficha.id}`;
   try {
     const cleanData = JSON.parse(JSON.stringify(ficha));
-    await setDoc(doc(db, FICHAS_TRAYECTORIA_COLL, ficha.id), cleanData);
+    await setDoc(doc(db, collPath, ficha.id), cleanData);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -792,12 +1124,14 @@ export async function patchFichaTrayectoriaAreaToFirebase(
   areaId: string,
   areaData: Record<string, unknown>,
   porcentajeAvance: number,
-  updatedAt: string
+  updatedAt: string,
+  year: number = DEFAULT_ACTIVE_YEAR
 ): Promise<void> {
-  const path = `${FICHAS_TRAYECTORIA_COLL}/${fichaId}`;
+  const collPath = getYearCollectionPath('fichas_trayectoria', year);
+  const path = `${collPath}/${fichaId}`;
   try {
     const cleanArea = JSON.parse(JSON.stringify(areaData));
-    await updateDoc(doc(db, FICHAS_TRAYECTORIA_COLL, fichaId), {
+    await updateDoc(doc(db, collPath, fichaId), {
       [`fichaData.areas.${areaId}`]: cleanArea,
       'fichaData.actualizado': Date.now(),
       porcentajeAvance,
@@ -809,10 +1143,14 @@ export async function patchFichaTrayectoriaAreaToFirebase(
   }
 }
 
-export async function deleteFichaTrayectoriaFromFirebase(fichaId: string): Promise<void> {
-  const path = `${FICHAS_TRAYECTORIA_COLL}/${fichaId}`;
+export async function deleteFichaTrayectoriaFromFirebase(
+  fichaId: string,
+  year: number = DEFAULT_ACTIVE_YEAR
+): Promise<void> {
+  const collPath = getYearCollectionPath('fichas_trayectoria', year);
+  const path = `${collPath}/${fichaId}`;
   try {
-    await deleteDoc(doc(db, FICHAS_TRAYECTORIA_COLL, fichaId));
+    await deleteDoc(doc(db, collPath, fichaId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -821,11 +1159,13 @@ export async function deleteFichaTrayectoriaFromFirebase(fichaId: string): Promi
 export function subscribeTrayectoriaAula(
   docenteDni: string,
   onUpdate: (aula: TrayectoriaAulaConfig | null) => void,
-  onError?: (error: Error) => void
+  onError?: (error: Error) => void,
+  year: number = DEFAULT_ACTIVE_YEAR
 ) {
-  const path = `${TRAYECTORIA_AULAS_COLL}/${docenteDni}`;
+  const collPath = getYearCollectionPath('trayectoria_aulas', year);
+  const path = `${collPath}/${docenteDni}`;
   return onSnapshot(
-    doc(db, TRAYECTORIA_AULAS_COLL, docenteDni),
+    doc(db, collPath, docenteDni),
     (snapshot) => {
       if (snapshot.exists()) {
         onUpdate(snapshot.data() as TrayectoriaAulaConfig);
@@ -840,16 +1180,40 @@ export function subscribeTrayectoriaAula(
   );
 }
 
-export async function saveTrayectoriaAulaToFirebase(aula: TrayectoriaAulaConfig): Promise<void> {
-  const path = `${TRAYECTORIA_AULAS_COLL}/${aula.docenteDni}`;
+/**
+ * PII-safe classroom directory subscription for Ed. Física teachers (lists only classroom metadata).
+ */
+export function subscribeAllTrayectoriaAulas(
+  onUpdate: (aulas: TrayectoriaAulaConfig[]) => void,
+  onError?: (error: Error) => void,
+  year: number = DEFAULT_ACTIVE_YEAR
+) {
+  const collPath = getYearCollectionPath('trayectoria_aulas', year);
+  return onSnapshot(
+    query(collection(db, collPath), limit(200)),
+    (snapshot) => {
+      const list: TrayectoriaAulaConfig[] = [];
+      snapshot.forEach((docSnap) => {
+        list.push(docSnap.data() as TrayectoriaAulaConfig);
+      });
+      onUpdate(list);
+    },
+    (error) => {
+      if (onError) onError(error instanceof Error ? error : new Error(String(error)));
+    }
+  );
+}
+
+export async function saveTrayectoriaAulaToFirebase(
+  aula: TrayectoriaAulaConfig,
+  year: number = DEFAULT_ACTIVE_YEAR
+): Promise<void> {
+  const collPath = getYearCollectionPath('trayectoria_aulas', year);
+  const path = `${collPath}/${aula.docenteDni}`;
   try {
     const cleanData = JSON.parse(JSON.stringify(aula));
-    await setDoc(doc(db, TRAYECTORIA_AULAS_COLL, aula.docenteDni), cleanData);
+    await setDoc(doc(db, collPath, aula.docenteDni), cleanData);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
-
-
-
-
