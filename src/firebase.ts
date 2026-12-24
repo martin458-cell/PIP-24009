@@ -62,6 +62,7 @@ googleProvider.setCustomParameters({
 export const DEFAULT_ADMIN_EMAIL = 'martinherickcahuanamendoza@gmail.com';
 export const LEGACY_ARCHIVE_YEAR = 2026;
 export const DEFAULT_ACTIVE_YEAR = 2027;
+export const DEFAULT_TRANSICION_DNI_HASTA = '2027-01-15';
 
 export const DEFAULT_SECURITY_CONFIG: SecurityConfig = {
   id: 'seguridad',
@@ -76,6 +77,8 @@ export const DEFAULT_GESTION_ACTIVA: GestionActivaConfig = {
   anioActivo: DEFAULT_ACTIVE_YEAR,
   aniosDisponibles: [LEGACY_ARCHIVE_YEAR, DEFAULT_ACTIVE_YEAR],
   aniosArchivados: [LEGACY_ARCHIVE_YEAR],
+  transicionDniHabilitada: true,
+  transicionDniHasta: DEFAULT_TRANSICION_DNI_HASTA,
   updatedAt: new Date().toISOString()
 };
 
@@ -343,6 +346,183 @@ export async function resolveFirebaseAuthorization(
       isAuthorized: false,
       canRequestAccess: true,
       rejectionReason: 'No se pudo verificar sus permisos en este momento. Intente nuevamente o contacte al Administrador PIP.'
+    };
+  }
+}
+
+// =========================================================================
+// Temporary Teacher Transition Login (DNI + Celular until Jan 15, 2027)
+// - Enforced both client-side and server-side (firestore.rules cutoff & flag)
+// - Single-document lookup by exact 8-digit DNI (zero directory listing)
+// - Admin/Directivo remain strictly Google-verified
+// =========================================================================
+function getTodayPeruIsoDate(): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Lima',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).formatToParts(new Date());
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    const d = parts.find((p) => p.type === 'day')?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+    // Fallback to local ISO date
+  }
+  return new Date().toISOString().slice(0, 10);
+}
+
+function normalizePeruPhone(raw: string): string {
+  let digits = (raw || '').replace(/\D/g, '');
+  if (digits.length === 11 && digits.startsWith('519')) {
+    digits = digits.slice(2);
+  }
+  return digits;
+}
+
+function constantTimeEqualDigits(a: string, b: string): boolean {
+  if (!a || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export function isTransitionLoginCurrentlyActive(config: GestionActivaConfig): boolean {
+  if (config.transicionDniHabilitada === false) return false;
+  const configuredHasta =
+    typeof config.transicionDniHasta === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(config.transicionDniHasta)
+      ? config.transicionDniHasta
+      : DEFAULT_TRANSICION_DNI_HASTA;
+  // Never exceed the hard server-side Firestore cutoff date (2027-01-15)
+  const effectiveCutoff =
+    configuredHasta <= DEFAULT_TRANSICION_DNI_HASTA ? configuredHasta : DEFAULT_TRANSICION_DNI_HASTA;
+  return getTodayPeruIsoDate() <= effectiveCutoff;
+}
+
+export async function getGestionActivaOnce(): Promise<GestionActivaConfig> {
+  try {
+    const snap = await getDoc(doc(db, CONFIG_COLL, GESTION_ACTIVA_DOC_ID));
+    if (snap.exists()) {
+      const raw = snap.data() as Partial<GestionActivaConfig>;
+      const disponibles =
+        Array.isArray(raw.aniosDisponibles) && raw.aniosDisponibles.length > 0
+          ? Array.from(new Set([...raw.aniosDisponibles, LEGACY_ARCHIVE_YEAR, DEFAULT_ACTIVE_YEAR])).sort(
+              (a, b) => b - a
+            )
+          : [DEFAULT_ACTIVE_YEAR, LEGACY_ARCHIVE_YEAR];
+      const archivados = Array.isArray(raw.aniosArchivados) ? raw.aniosArchivados : [LEGACY_ARCHIVE_YEAR];
+      return {
+        id: 'gestion_activa',
+        anioActivo: typeof raw.anioActivo === 'number' ? raw.anioActivo : DEFAULT_ACTIVE_YEAR,
+        aniosDisponibles: disponibles,
+        aniosArchivados: archivados,
+        transicionDniHabilitada: raw.transicionDniHabilitada !== false,
+        transicionDniHasta:
+          typeof raw.transicionDniHasta === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.transicionDniHasta)
+            ? raw.transicionDniHasta
+            : DEFAULT_TRANSICION_DNI_HASTA,
+        updatedAt: raw.updatedAt || new Date().toISOString(),
+        updatedBy: raw.updatedBy
+      };
+    }
+  } catch {
+    // If deadline passed or offline, default safely based on current date
+  }
+  return DEFAULT_GESTION_ACTIVA;
+}
+
+export async function authenticateDocenteWithDniCelular(
+  dniRaw: string,
+  celularRaw: string,
+  targetYear: number = DEFAULT_ACTIVE_YEAR
+): Promise<AuthResolutionResult> {
+  const GENERIC_AUTH_ERROR =
+    'DNI o número de celular incorrecto, o el docente no figura registrado en el padrón institucional.';
+
+  const dni = (dniRaw || '').replace(/\D/g, '');
+  const celular = normalizePeruPhone(celularRaw);
+
+  if (!/^[0-9]{8}$/.test(dni) || !/^9[0-9]{8}$/.test(celular)) {
+    return {
+      isAuthorized: false,
+      rejectionReason: GENERIC_AUTH_ERROR
+    };
+  }
+
+  const gestionCfg = await getGestionActivaOnce();
+  if (!isTransitionLoginCurrentlyActive(gestionCfg)) {
+    return {
+      isAuthorized: false,
+      rejectionReason:
+        'El periodo temporal de ingreso por DNI y celular ha finalizado. Ingrese con su correo Google autorizado.'
+    };
+  }
+
+  try {
+    let docenteRecord: Docente | null = null;
+
+    // 1. Check active year directory first (exact single-doc get — NEVER lists collection)
+    try {
+      const activeSnap = await getDoc(doc(db, getYearCollectionPath('docentes', targetYear), dni));
+      if (activeSnap.exists()) {
+        docenteRecord = activeSnap.data() as Docente;
+      }
+    } catch {
+      // Continue to 2026 fallback
+    }
+
+    // 2. Fallback to 2026 directory for existing teachers not yet migrated into 2027
+    if (!docenteRecord && targetYear !== LEGACY_ARCHIVE_YEAR) {
+      const legacySnap = await getDoc(doc(db, getYearCollectionPath('docentes', LEGACY_ARCHIVE_YEAR), dni));
+      if (legacySnap.exists()) {
+        docenteRecord = legacySnap.data() as Docente;
+      }
+    }
+
+    if (!docenteRecord) {
+      return {
+        isAuthorized: false,
+        rejectionReason: GENERIC_AUTH_ERROR
+      };
+    }
+
+    const storedCelular = normalizePeruPhone(docenteRecord.celular || '');
+    if (!/^9[0-9]{8}$/.test(storedCelular) || !constantTimeEqualDigits(celular, storedCelular)) {
+      return {
+        isAuthorized: false,
+        rejectionReason: GENERIC_AUTH_ERROR
+      };
+    }
+
+    const isEf = isEducacionFisicaEspecialidad(docenteRecord.especialidad);
+    return {
+      isAuthorized: true,
+      authUser: {
+        uid: `dni_${docenteRecord.dni}`,
+        email: docenteRecord.correo ? normalizeEmailKey(docenteRecord.correo) : null,
+        displayName: docenteRecord.apellidosNombres,
+        photoURL: null,
+        role: 'docente',
+        dni: docenteRecord.dni,
+        cargo: `Docente (${docenteRecord.grado} "${docenteRecord.seccion}")`,
+        especialidad: docenteRecord.especialidad || (isEf ? 'Educación Física' : 'Educación Primaria'),
+        grado: docenteRecord.grado,
+        seccion: docenteRecord.seccion,
+        isEducacionFisica: isEf,
+        authMethod: 'dni_transicion',
+        loginAt: new Date().toISOString()
+      }
+    };
+  } catch (err) {
+    console.error('Error verifying temporary DNI+Celular login:', err);
+    return {
+      isAuthorized: false,
+      rejectionReason:
+        'No se pudo verificar sus credenciales temporales en este momento. Intente nuevamente o ingrese con Google.'
     };
   }
 }
@@ -631,6 +811,11 @@ export function subscribeGestionActiva(
           anioActivo: typeof raw.anioActivo === 'number' ? raw.anioActivo : DEFAULT_ACTIVE_YEAR,
           aniosDisponibles: disponibles,
           aniosArchivados: archivados,
+          transicionDniHabilitada: raw.transicionDniHabilitada !== false,
+          transicionDniHasta:
+            typeof raw.transicionDniHasta === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.transicionDniHasta)
+              ? raw.transicionDniHasta
+              : DEFAULT_TRANSICION_DNI_HASTA,
           updatedAt: raw.updatedAt || new Date().toISOString(),
           updatedBy: raw.updatedBy
         });
@@ -646,11 +831,19 @@ export function subscribeGestionActiva(
 
 export async function saveGestionActivaToFirebase(config: GestionActivaConfig): Promise<void> {
   const path = `${CONFIG_COLL}/${GESTION_ACTIVA_DOC_ID}`;
+  const rawHasta =
+    typeof config.transicionDniHasta === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(config.transicionDniHasta)
+      ? config.transicionDniHasta
+      : DEFAULT_TRANSICION_DNI_HASTA;
+  const boundedHasta = rawHasta <= DEFAULT_TRANSICION_DNI_HASTA ? rawHasta : DEFAULT_TRANSICION_DNI_HASTA;
+
   const clean: GestionActivaConfig = {
     id: 'gestion_activa',
     anioActivo: config.anioActivo,
     aniosDisponibles: Array.from(new Set(config.aniosDisponibles)).sort((a, b) => b - a).slice(0, 20),
     aniosArchivados: Array.from(new Set(config.aniosArchivados)).sort((a, b) => b - a).slice(0, 20),
+    transicionDniHabilitada: config.transicionDniHabilitada !== false,
+    transicionDniHasta: boundedHasta,
     updatedAt: new Date().toISOString(),
     updatedBy: normalizeEmailKey(auth.currentUser?.email || DEFAULT_ADMIN_EMAIL)
   };

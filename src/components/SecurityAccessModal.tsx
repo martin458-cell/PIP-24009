@@ -14,7 +14,8 @@ import {
   Check,
   Ban,
   Clock,
-  Key
+  Key,
+  Smartphone
 } from "lucide-react";
 import {
   SecurityConfig,
@@ -23,10 +24,12 @@ import {
   AccesoAutorizado,
   SolicitudAcceso,
   AuditLogEntry,
-  UserRole
+  UserRole,
+  GestionActivaConfig
 } from "../types";
 import {
   saveSecurityConfigToFirebase,
+  saveGestionActivaToFirebase,
   subscribeAccesosAutorizados,
   saveAccesoAutorizado,
   deleteAccesoAutorizado,
@@ -36,7 +39,10 @@ import {
   subscribeAuditLogs,
   syncDocenteAccessRecord,
   recordAuditEvent,
-  DEFAULT_ADMIN_EMAIL
+  isTransitionLoginCurrentlyActive,
+  DEFAULT_ADMIN_EMAIL,
+  DEFAULT_GESTION_ACTIVA,
+  DEFAULT_TRANSICION_DNI_HASTA
 } from "../firebase";
 import { hashSecretPBKDF2, isValidEmailFormat, normalizeEmailKey } from "../utils/security";
 
@@ -45,6 +51,8 @@ interface SecurityAccessModalProps {
   onClose: () => void;
   securityConfig: SecurityConfig;
   onUpdateSecurityConfig: (updated: SecurityConfig) => void;
+  gestionActiva?: GestionActivaConfig;
+  onUpdateGestionActiva?: (updated: GestionActivaConfig) => void;
   currentUser: AuthUser | null;
   docentes?: Docente[];
   selectedYear: number;
@@ -55,6 +63,8 @@ export default function SecurityAccessModal({
   onClose,
   securityConfig,
   onUpdateSecurityConfig,
+  gestionActiva = DEFAULT_GESTION_ACTIVA,
+  onUpdateGestionActiva,
   currentUser,
   docentes = [],
   selectedYear
@@ -81,6 +91,14 @@ export default function SecurityAccessModal({
   const [newSecondaryPin, setNewSecondaryPin] = useState("");
   const [confirmSecondaryPin, setConfirmSecondaryPin] = useState("");
 
+  // Temporary Teacher DNI+Celular Transition state
+  const [transicionHabilitada, setTransicionHabilitada] = useState<boolean>(
+    gestionActiva.transicionDniHabilitada !== false
+  );
+  const [transicionHasta, setTransicionHasta] = useState<string>(
+    gestionActiva.transicionDniHasta || DEFAULT_TRANSICION_DNI_HASTA
+  );
+
   const [statusMessage, setStatusMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isSyncingDocentes, setIsSyncingDocentes] = useState(false);
@@ -94,9 +112,11 @@ export default function SecurityAccessModal({
       setRequirePinForArchive(Boolean(securityConfig.requireSecondaryPinForArchiveUnlock));
       setNewSecondaryPin("");
       setConfirmSecondaryPin("");
+      setTransicionHabilitada(gestionActiva.transicionDniHabilitada !== false);
+      setTransicionHasta(gestionActiva.transicionDniHasta || DEFAULT_TRANSICION_DNI_HASTA);
       setStatusMessage(null);
     }
-  }, [isOpen, securityConfig]);
+  }, [isOpen, securityConfig, gestionActiva]);
 
   // Subscribe to RBAC collections only when modal is open and caller is Admin
   useEffect(() => {
@@ -338,11 +358,27 @@ export default function SecurityAccessModal({
       await saveSecurityConfigToFirebase(updated);
       onUpdateSecurityConfig(updated);
 
+      // Persist temporary DNI+Celular transition setting in gestion_activa
+      const boundedHasta =
+        transicionHasta && /^\d{4}-\d{2}-\d{2}$/.test(transicionHasta) && transicionHasta <= DEFAULT_TRANSICION_DNI_HASTA
+          ? transicionHasta
+          : DEFAULT_TRANSICION_DNI_HASTA;
+      const updatedGestion: GestionActivaConfig = {
+        ...gestionActiva,
+        transicionDniHabilitada: transicionHabilitada,
+        transicionDniHasta: boundedHasta,
+        updatedAt: new Date().toISOString()
+      };
+      await saveGestionActivaToFirebase(updatedGestion);
+      if (onUpdateGestionActiva) {
+        onUpdateGestionActiva(updatedGestion);
+      }
+
       await recordAuditEvent({
         eventType: "SECURITY_CONFIG_UPDATED",
         actorRole: currentUser?.role || "admin",
         targetPath: "configuracion_sistema/seguridad",
-        details: `Políticas actualizadas (inactividad: ${sessionTimeoutMinutes} min, PIN archivo: ${requirePinForArchive ? "sí" : "no"}${newSecondaryPin.trim() ? ", PIN rotado con hash PBKDF2" : ""})`,
+        details: `Políticas actualizadas (inactividad: ${sessionTimeoutMinutes} min, PIN archivo: ${requirePinForArchive ? "sí" : "no"}, transición DNI: ${transicionHabilitada ? `activa hasta ${boundedHasta}` : "desactivada"}${newSecondaryPin.trim() ? ", PIN rotado con hash PBKDF2" : ""})`,
         anioGestion: selectedYear
       });
 
@@ -350,10 +386,52 @@ export default function SecurityAccessModal({
       setConfirmSecondaryPin("");
       setStatusMessage({
         type: "success",
-        text: "Políticas de seguridad actualizadas y cifradas correctamente."
+        text: "Políticas de seguridad y acceso temporal docente actualizados correctamente."
       });
     } catch {
       setStatusMessage({ type: "error", text: "Error al guardar la configuración de seguridad." });
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleQuickToggleTransicion = async () => {
+    setIsSaving(true);
+    setStatusMessage(null);
+    try {
+      const nextEnabled = !transicionHabilitada;
+      const boundedHasta =
+        transicionHasta && /^\d{4}-\d{2}-\d{2}$/.test(transicionHasta) && transicionHasta <= DEFAULT_TRANSICION_DNI_HASTA
+          ? transicionHasta
+          : DEFAULT_TRANSICION_DNI_HASTA;
+      const updatedGestion: GestionActivaConfig = {
+        ...gestionActiva,
+        transicionDniHabilitada: nextEnabled,
+        transicionDniHasta: boundedHasta,
+        updatedAt: new Date().toISOString()
+      };
+      await saveGestionActivaToFirebase(updatedGestion);
+      setTransicionHabilitada(nextEnabled);
+      if (onUpdateGestionActiva) {
+        onUpdateGestionActiva(updatedGestion);
+      }
+      await recordAuditEvent({
+        eventType: "SECURITY_CONFIG_UPDATED",
+        actorRole: currentUser?.role || "admin",
+        targetPath: "configuracion_sistema/gestion_activa",
+        details: nextEnabled
+          ? `Reactivado acceso temporal docente DNI+Celular hasta ${boundedHasta}.`
+          : "Desactivado acceso temporal docente DNI+Celular. Solo ingreso por Google autorizado.",
+        anioGestion: selectedYear
+      });
+      setStatusMessage({
+        type: "success",
+        text: nextEnabled
+          ? `Acceso temporal con DNI y celular activado hasta el ${boundedHasta}.`
+          : "Acceso temporal con DNI desactivado inmediatamente. Ahora todos los docentes ingresan solo con Google."
+      });
+    } catch {
+      setStatusMessage({ type: "error", text: "No se pudo cambiar el modo de transición docente." });
     } finally {
       setIsSaving(false);
     }
@@ -715,6 +793,85 @@ export default function SecurityAccessModal({
             </>
           ) : activeTab === "politicas" ? (
             <form onSubmit={handleSavePolicies} className="space-y-4">
+              {/* Temporary Teacher DNI + Celular Transition Mode */}
+              <div className="p-4 rounded-xl bg-amber-50/80 border border-amber-200 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Smartphone className="w-4 h-4 text-amber-700" />
+                    <h3 className="text-xs font-black uppercase tracking-wider text-amber-950">
+                      Periodo de Transición Docente (DNI + Celular)
+                    </h3>
+                  </div>
+                  <span
+                    className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full ${
+                      isTransitionLoginCurrentlyActive({
+                        ...gestionActiva,
+                        transicionDniHabilitada: transicionHabilitada,
+                        transicionDniHasta: transicionHasta
+                      })
+                        ? "bg-amber-200 text-amber-950"
+                        : "bg-slate-200 text-slate-700"
+                    }`}
+                  >
+                    {isTransitionLoginCurrentlyActive({
+                      ...gestionActiva,
+                      transicionDniHabilitada: transicionHabilitada,
+                      transicionDniHasta: transicionHasta
+                    })
+                      ? `ACTIVO HASTA ${transicionHasta}`
+                      : "SOLO GOOGLE"}
+                  </span>
+                </div>
+
+                <p className="text-xs text-amber-900 leading-relaxed">
+                  Permite a los docentes ingresar temporalmente con su <strong>DNI y número de celular</strong> mientras culmina la capacitación y autorización de sus correos Google. El Administrador y Directivos siempre ingresan únicamente con Google.
+                </p>
+
+                <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pt-1">
+                  <div className="space-y-2">
+                    <label className="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={transicionHabilitada}
+                        onChange={(e) => setTransicionHabilitada(e.target.checked)}
+                        className="rounded border-amber-400"
+                      />
+                      <span>Habilitar acceso temporal con DNI y Celular para docentes</span>
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <label className="text-[11px] font-bold text-slate-700">
+                        Fecha límite automática (máx. 15/01/2027):
+                      </label>
+                      <input
+                        type="date"
+                        value={transicionHasta}
+                        min="2026-12-24"
+                        max={DEFAULT_TRANSICION_DNI_HASTA}
+                        onChange={(e) => setTransicionHasta(e.target.value)}
+                        className="px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-xs font-mono text-slate-800 focus:outline-hidden focus:border-red-500"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleQuickToggleTransicion}
+                    disabled={isSaving}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition-colors cursor-pointer shrink-0 disabled:opacity-50 ${
+                      transicionHabilitada
+                        ? "bg-slate-900 hover:bg-slate-800 text-white"
+                        : "bg-amber-600 hover:bg-amber-700 text-white"
+                    }`}
+                  >
+                    {transicionHabilitada ? "Cerrar transición ahora (Solo Google)" : "Reactivar transición DNI"}
+                  </button>
+                </div>
+
+                <p className="text-[11px] text-amber-800">
+                  Cierre automático en servidor: pasada la quincena de enero (15/01/2027) o al desactivar este control, las reglas de Firebase bloquean el ingreso por DNI automáticamente.
+                </p>
+              </div>
+
               {/* Session Inactivity Timeout */}
               <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
                 <div className="flex items-center gap-2">

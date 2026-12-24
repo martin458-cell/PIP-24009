@@ -319,7 +319,7 @@ export interface AuthUser {
   grado?: string;
   seccion?: string;
   isEducacionFisica?: boolean;
-  authMethod: "google";
+  authMethod: "google" | "dni_transicion";
   loginAt: string;
 }
 
@@ -349,6 +349,8 @@ export interface GestionActivaConfig {
   anioActivo: number; // Default 2027
   aniosDisponibles: number[]; // e.g. [2026, 2027]
   aniosArchivados: number[]; // e.g. [2026]
+  transicionDniHabilitada: boolean; // Temporary teacher DNI+Celular access until 2027-01-15
+  transicionDniHasta: string; // YYYY-MM-DD (max '2027-01-15')
   updatedAt: string;
   updatedBy?: string;
 }

@@ -45,6 +45,7 @@ import {
   deleteFechaEspecialFromFirebase,
   subscribeSecurityConfig,
   subscribeGestionActiva,
+  getGestionActivaOnce,
   subscribeGestiones,
   subscribeAllFichasTrayectoria,
   subscribeFichasTrayectoriaByDocente,
@@ -174,8 +175,10 @@ export default function App() {
     type: "success" | "info" | "error";
   } | null>(null);
 
-  // Cryptographically Verified Authentication State (strictly Firebase Auth — NO localStorage auth bypass)
-  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  // Cryptographically Verified Authentication State (in-memory only — NEVER localStorage)
+  const [googleUser, setGoogleUser] = useState<AuthUser | null>(null);
+  const [transitionUser, setTransitionUser] = useState<AuthUser | null>(null);
+  const currentUser = googleUser ?? transitionUser;
   const [isCheckingAuth, setIsCheckingAuth] = useState<boolean>(true);
   const [pendingFirebaseUser, setPendingFirebaseUser] = useState<FirebaseUser | null>(null);
   const [authRejectionReason, setAuthRejectionReason] = useState<string | null>(null);
@@ -203,7 +206,7 @@ export default function App() {
     }, 4500);
   };
 
-  // Clear any legacy localStorage auth state once on mount
+  // Clear any legacy localStorage auth state & fetch public transition/active-year pointer once on mount
   useEffect(() => {
     try {
       localStorage.removeItem("iepm_auth_user");
@@ -211,6 +214,10 @@ export default function App() {
       // ignore storage errors
     }
     testConnection();
+    void getGestionActivaOnce().then((cfg) => {
+      setGestionActiva(cfg);
+      setSelectedYear(cfg.anioActivo);
+    });
   }, []);
 
   // Compute read-only status for the currently viewed school year
@@ -237,7 +244,7 @@ export default function App() {
       if (!fbUser) {
         if (isCancelled) return;
         loggedLoginUidRef.current = null;
-        setCurrentUser(null);
+        setGoogleUser(null);
         setPendingFirebaseUser(null);
         setAuthRejectionReason(null);
         setCanRequestAccess(false);
@@ -251,7 +258,8 @@ export default function App() {
         if (isCancelled) return;
 
         if (res.isAuthorized && res.authUser) {
-          setCurrentUser(res.authUser);
+          setTransitionUser(null);
+          setGoogleUser(res.authUser);
           setPendingFirebaseUser(null);
           setAuthRejectionReason(null);
           setCanRequestAccess(false);
@@ -272,7 +280,7 @@ export default function App() {
             });
           }
         } else {
-          setCurrentUser(null);
+          setGoogleUser(null);
           setPendingFirebaseUser(fbUser);
           setAuthRejectionReason(
             res.rejectionReason || "Esta cuenta de Google no está autorizada en el portal institucional."
@@ -282,7 +290,7 @@ export default function App() {
       } catch (err) {
         if (isCancelled) return;
         console.error("Error verificando autorización:", err);
-        setCurrentUser(null);
+        setGoogleUser(null);
         setPendingFirebaseUser(fbUser);
         setAuthRejectionReason("No se pudo verificar la autorización en Firebase. Intente nuevamente.");
         setCanRequestAccess(false);
@@ -303,7 +311,6 @@ export default function App() {
   useEffect(() => {
     if (!currentUser) {
       setLibrosStock([]);
-      setGestionActiva(DEFAULT_GESTION_ACTIVA);
       setGestionesMap({});
       setSecurityConfig(DEFAULT_SECURITY_CONFIG);
       return;
@@ -381,7 +388,7 @@ export default function App() {
                   apellidosNombres: currentUser.displayName,
                   grado: currentUser.grado || "Primaria",
                   seccion: currentUser.seccion || "A",
-                  correo: currentUser.email,
+                  correo: currentUser.email || "",
                   celular: "",
                   fechaNacimiento: "",
                   especialidad: currentUser.especialidad || "Educación Primaria"
@@ -498,7 +505,8 @@ export default function App() {
       } catch {
         // ignore
       }
-      setCurrentUser(null);
+      setGoogleUser(null);
+      setTransitionUser(null);
       showToast(`Sesión cerrada automáticamente por ${timeoutMin} min de inactividad.`, "info");
     };
 
@@ -797,11 +805,12 @@ export default function App() {
       console.warn("Error signing out:", e);
     }
     loggedLoginUidRef.current = null;
-    setCurrentUser(null);
+    setGoogleUser(null);
+    setTransitionUser(null);
     showToast("Sesión institucional finalizada.", "info");
   };
 
-  // Strictly enforce verified Firebase Auth before rendering any institutional data
+  // Strictly enforce verified Firebase Auth (or temporary transition teacher session until Jan 15, 2027)
   if (!currentUser) {
     return (
       <LoginScreen
@@ -810,7 +819,14 @@ export default function App() {
         rejectionReason={authRejectionReason}
         canRequestAccess={canRequestAccess}
         activeYear={gestionActiva.anioActivo}
+        gestionActiva={gestionActiva}
         onRetryVerification={() => setAuthRetryNonce((n) => n + 1)}
+        onTransitionLoginSuccess={(authUser) => {
+          setTransitionUser(authUser);
+          setSelectedYear(gestionActiva.anioActivo);
+          setActiveTab("trayectoria");
+          showToast(`Bienvenido(a), ${authUser.displayName}. Acceso temporal docente activado.`, "success");
+        }}
       />
     );
   }
@@ -937,6 +953,20 @@ export default function App() {
 
         {/* Right Main Content Stage */}
         <main className="flex-1 min-w-0 space-y-6">
+          {/* Temporary Transition Reminder Banner for Teachers using DNI + Celular */}
+          {currentUser.authMethod === "dni_transicion" && (
+            <div className="bg-indigo-50 border border-indigo-200 rounded-2xl px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-2xs">
+              <div className="flex items-start sm:items-center gap-2.5">
+                <ShieldCheck className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5 sm:mt-0" />
+                <p className="text-xs text-indigo-950 leading-relaxed">
+                  <span className="font-extrabold">Ingreso temporal por DNI y Celular</span> (vigente hasta el{" "}
+                  <span className="font-mono font-bold">{gestionActiva.transicionDniHasta || "2027-01-15"}</span>).
+                  Coordine con el Administrador PIP para capacitarse y autorizar su correo Google antes de esa fecha.
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Unmistakable Historical Archive Banner whenever viewing 2026 or any read-only year */}
           {(isReadOnlyYear || selectedYear === LEGACY_ARCHIVE_YEAR) && (
             <div className="bg-amber-50 border-2 border-amber-300 rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
@@ -2030,6 +2060,8 @@ export default function App() {
         isOpen={isSecurityModalOpen}
         onClose={() => setIsSecurityModalOpen(false)}
         securityConfig={securityConfig}
+        gestionActiva={gestionActiva}
+        onUpdateGestionActiva={(updated) => setGestionActiva(updated)}
         docentes={docentes}
         currentUser={currentUser}
         selectedYear={selectedYear}
