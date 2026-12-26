@@ -40,6 +40,7 @@ import {
   recordAuditEvent,
   changeAdminPassword,
   DEFAULT_ADMIN_EMAIL,
+  ADMIN_PASS_KDF_TAG,
   DEFAULT_GESTION_ACTIVA
 } from "../firebase";
 import { hashSecretPBKDF2, isValidEmailFormat, normalizeEmailKey } from "../utils/security";
@@ -407,7 +408,8 @@ export default function SecurityAccessModal({
           ...securityConfig,
           adminPassHash: res.adminPassHash,
           adminPassSalt: res.adminPassSalt,
-          updatedAt: new Date().toISOString()
+          updatedAt: new Date().toISOString(),
+          updatedBy: ADMIN_PASS_KDF_TAG
         });
       }
 
@@ -415,7 +417,7 @@ export default function SecurityAccessModal({
         eventType: "SECURITY_CONFIG_UPDATED",
         actorRole: currentUser?.role || "admin",
         targetPath: "configuracion_sistema/seguridad",
-        details: "Clave de acceso del Administrador PIP actualizada con cifrado PBKDF2-SHA256.",
+        details: "Clave de acceso del Administrador PIP actualizada con cifrado scrypt.",
         anioGestion: selectedYear
       });
 

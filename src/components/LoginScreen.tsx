@@ -365,8 +365,8 @@ export default function LoginScreen({
                     <div className="p-3.5 rounded-xl bg-emerald-950/50 border border-emerald-700/60 flex items-start gap-2.5 text-emerald-200">
                       <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                       <p className="text-[11px] leading-relaxed">
-                        <span className="font-bold text-emerald-300">Configuración inicial (primera vez):</span>{" "}
-                        cree su clave personal de Administrador PIP (mínimo 6 caracteres) para ingresar directamente sin correo.
+                        <span className="font-bold text-emerald-300">Credenciales listas para restablecer:</span>{" "}
+                        cree su nueva clave personal de Administrador PIP (mínimo 6 caracteres) para ingresar directamente sin correo.
                       </p>
                     </div>
 

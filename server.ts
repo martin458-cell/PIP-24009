@@ -51,10 +51,10 @@ app.use((_req, res, next) => {
 app.use(express.json({ limit: "512kb" }));
 
 // =========================================================================
-// Server-Side HMAC-SHA256 Session Tokens + PBKDF2-SHA256 Admin Passcode Auth
+// Server-Side HMAC-SHA256 Session Tokens + scrypt Admin Passcode Auth
 // - Zero hardcoded passwords
 // - Optional process.env.ADMIN_PASSCODE always takes precedence when set
-// - First-run claim atomically derives salted PBKDF2-SHA256 hash & locks setup
+// - First-run claim atomically derives salted scrypt hash & locks setup
 // =========================================================================
 const SESSION_SIGNING_KEY =
   process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
@@ -62,8 +62,9 @@ const SESSION_SIGNING_KEY =
     : crypto.randomBytes(32).toString("hex");
 
 const SESSION_TTL_SECONDS = 8 * 60 * 60; // 8 hours
-const PBKDF2_ITERATIONS = 120_000;
-const PBKDF2_KEYLEN = 32;
+const SCRYPT_KEYLEN = 32;
+const SCRYPT_OPTIONS = { N: 16384, r: 8, p: 1 };
+const ADMIN_PASS_KDF_TAG = "admin_pip_scrypt_v2";
 const DEFAULT_ADMIN_EMAIL_META = "martinherickcahuanamendoza@gmail.com";
 
 interface AdminStoredCreds {
@@ -79,10 +80,10 @@ function constantTimeEqualSecret(a: string, b: string): boolean {
   return crypto.timingSafeEqual(hashA, hashB);
 }
 
-function derivePbkdf2Sha256Hex(password: string, saltHex: string): string {
+function deriveAdminPassHashHex(password: string, saltHex: string): string {
   const saltBuf = Buffer.from(saltHex, "hex");
   return crypto
-    .pbkdf2Sync(password.trim(), saltBuf, PBKDF2_ITERATIONS, PBKDF2_KEYLEN, "sha256")
+    .scryptSync(password.trim(), saltBuf, SCRYPT_KEYLEN, SCRYPT_OPTIONS)
     .toString("hex");
 }
 
@@ -139,7 +140,8 @@ async function getStoredAdminCreds(): Promise<AdminStoredCreds | null> {
   }
   const hashHex = result.doc.fields?.adminPassHash?.stringValue;
   const saltHex = result.doc.fields?.adminPassSalt?.stringValue;
-  if (isValidHex64(hashHex) && isValidHex32(saltHex)) {
+  const kdfTag = result.doc.fields?.updatedBy?.stringValue;
+  if (kdfTag === ADMIN_PASS_KDF_TAG && isValidHex64(hashHex) && isValidHex32(saltHex)) {
     cachedAdminCreds = { hashHex, saltHex };
     return cachedAdminCreds;
   }
@@ -177,7 +179,7 @@ async function persistAdminCredsToFirestore(hashHex: string, saltHex: string): P
       booleanValue: Boolean(existingFields.requireSecondaryPinForArchiveUnlock?.booleanValue),
     },
     updatedAt: { stringValue: new Date().toISOString() },
-    updatedBy: { stringValue: "admin_pip" },
+    updatedBy: { stringValue: ADMIN_PASS_KDF_TAG },
   };
 
   const secHash = existingFields.secondaryPinHash?.stringValue;
@@ -510,7 +512,7 @@ app.post("/api/auth/admin-setup", authRateLimiter, async (req: Request, res: Res
     }
 
     const saltHex = crypto.randomBytes(16).toString("hex");
-    const hashHex = derivePbkdf2Sha256Hex(password, saltHex);
+    const hashHex = deriveAdminPassHashHex(password, saltHex);
     cachedAdminCreds = { hashHex, saltHex };
 
     const persisted = await persistAdminCredsToFirestore(hashHex, saltHex);
@@ -561,7 +563,7 @@ app.post("/api/auth/admin-login", authRateLimiter, async (req: Request, res: Res
       });
     }
 
-    const candidateHash = derivePbkdf2Sha256Hex(password, stored.saltHex);
+    const candidateHash = deriveAdminPassHashHex(password, stored.saltHex);
     if (!constantTimeEqualSecret(candidateHash, stored.hashHex)) {
       return res.status(401).json({
         error: "Clave de Administrador PIP incorrecta.",
@@ -605,7 +607,7 @@ app.post(
 
       const stored = await getStoredAdminCreds();
       if (stored) {
-        const currentHash = derivePbkdf2Sha256Hex(currentPassword, stored.saltHex);
+        const currentHash = deriveAdminPassHashHex(currentPassword, stored.saltHex);
         if (!constantTimeEqualSecret(currentHash, stored.hashHex)) {
           return res.status(401).json({
             error: "La clave actual de Administrador PIP es incorrecta.",
@@ -614,7 +616,7 @@ app.post(
       }
 
       const saltHex = crypto.randomBytes(16).toString("hex");
-      const hashHex = derivePbkdf2Sha256Hex(newPassword, saltHex);
+      const hashHex = deriveAdminPassHashHex(newPassword, saltHex);
       cachedAdminCreds = { hashHex, saltHex };
 
       const persisted = await persistAdminCredsToFirestore(hashHex, saltHex);
@@ -676,7 +678,7 @@ app.post("/api/auth/admin-reset", authRateLimiter, async (req: Request, res: Res
     }
 
     const saltHex = crypto.randomBytes(16).toString("hex");
-    const hashHex = derivePbkdf2Sha256Hex(newPassword, saltHex);
+    const hashHex = deriveAdminPassHashHex(newPassword, saltHex);
     cachedAdminCreds = { hashHex, saltHex };
 
     const persisted = await persistAdminCredsToFirestore(hashHex, saltHex);

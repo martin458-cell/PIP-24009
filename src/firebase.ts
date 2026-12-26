@@ -60,6 +60,7 @@ googleProvider.setCustomParameters({
 
 // Institutional Constants (No hardcoded passwords or secret PINs)
 export const DEFAULT_ADMIN_EMAIL = 'martinherickcahuanamendoza@gmail.com';
+export const ADMIN_PASS_KDF_TAG = 'admin_pip_scrypt_v2';
 export const LEGACY_ARCHIVE_YEAR = 2026;
 export const DEFAULT_ACTIVE_YEAR = 2027;
 export const DEFAULT_TRANSICION_DNI_HASTA = '2027-01-15';
@@ -259,8 +260,11 @@ export async function getAdminAuthStatus(): Promise<AdminAuthStatus> {
     const resp = await fetch('/api/auth/admin-status', { method: 'GET' });
     if (resp.ok) {
       const data = (await resp.json()) as Partial<AdminAuthStatus>;
-      if (data.configured && (data.mode === 'env' || data.mode === 'stored')) {
-        return { configured: true, mode: data.mode };
+      if (
+        typeof data.configured === 'boolean' &&
+        (data.mode === 'env' || data.mode === 'stored' || data.mode === 'unconfigured')
+      ) {
+        return { configured: data.configured, mode: data.mode };
       }
     }
   } catch {
@@ -271,7 +275,7 @@ export async function getAdminAuthStatus(): Promise<AdminAuthStatus> {
     const snap = await getDoc(doc(db, CONFIG_COLL, SECURITY_DOC_ID));
     if (snap.exists()) {
       const raw = snap.data() as Partial<SecurityConfig>;
-      if (raw.adminPassHash && raw.adminPassSalt) {
+      if (raw.updatedBy === ADMIN_PASS_KDF_TAG && raw.adminPassHash && raw.adminPassSalt) {
         return { configured: true, mode: 'stored' };
       }
     }
@@ -324,7 +328,8 @@ export async function setupInitialAdminPassword(password: string): Promise<AuthR
           adminEmail: existing.adminEmail || DEFAULT_ADMIN_EMAIL,
           adminPassHash: data.adminPassHash,
           adminPassSalt: data.adminPassSalt,
-          updatedAt: new Date().toISOString()
+          updatedAt: new Date().toISOString(),
+          updatedBy: ADMIN_PASS_KDF_TAG
         });
       } catch (e) {
         console.warn('Could not mirror admin hash to Firestore:', e);
@@ -426,7 +431,8 @@ export async function changeAdminPassword(
           adminEmail: existing.adminEmail || DEFAULT_ADMIN_EMAIL,
           adminPassHash: data.adminPassHash,
           adminPassSalt: data.adminPassSalt,
-          updatedAt: new Date().toISOString()
+          updatedAt: new Date().toISOString(),
+          updatedBy: ADMIN_PASS_KDF_TAG
         });
       } catch (e) {
         console.warn('Could not mirror rotated admin hash to Firestore:', e);
@@ -528,7 +534,8 @@ export async function resetAdminPasswordWithOwnerVerification(
           adminEmail: existing.adminEmail || DEFAULT_ADMIN_EMAIL,
           adminPassHash: data.adminPassHash,
           adminPassSalt: data.adminPassSalt,
-          updatedAt: new Date().toISOString()
+          updatedAt: new Date().toISOString(),
+          updatedBy: ADMIN_PASS_KDF_TAG
         });
       } catch (e) {
         console.warn('Could not mirror reset admin hash to Firestore:', e);
@@ -1136,13 +1143,18 @@ export function subscribeSecurityConfig(
 
 export async function saveSecurityConfigToFirebase(config: SecurityConfig): Promise<void> {
   const path = `${CONFIG_COLL}/${SECURITY_DOC_ID}`;
+  const hasScryptAdminCreds =
+    Boolean(config.adminPassHash && config.adminPassSalt) &&
+    config.updatedBy === ADMIN_PASS_KDF_TAG;
   const clean: SecurityConfig = {
     id: 'seguridad',
     adminEmail: normalizeEmailKey(config.adminEmail || DEFAULT_ADMIN_EMAIL),
     sessionTimeoutMinutes: Math.max(0, Math.min(480, Math.round(Number(config.sessionTimeoutMinutes) || 0))),
     requireSecondaryPinForArchiveUnlock: Boolean(config.requireSecondaryPinForArchiveUnlock),
     updatedAt: new Date().toISOString(),
-    updatedBy: sanitizeBoundedText(activeSessionActor?.uid || auth.currentUser?.email || 'admin_pip', 120)
+    updatedBy: hasScryptAdminCreds
+      ? ADMIN_PASS_KDF_TAG
+      : sanitizeBoundedText(activeSessionActor?.uid || auth.currentUser?.email || 'admin_pip', 120)
   };
   if (config.adminPassHash && config.adminPassSalt) {
     clean.adminPassHash = config.adminPassHash;
