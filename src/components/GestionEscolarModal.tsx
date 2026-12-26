@@ -157,9 +157,18 @@ export default function GestionEscolarModal({
       ? Array.from(new Set([...gestionActiva.aniosArchivados, year]))
       : gestionActiva.aniosArchivados.filter((y) => y !== year);
 
+    let nextAnioActivo = gestionActiva.anioActivo;
+    if (nextSoloLectura && year === gestionActiva.anioActivo) {
+      const openCandidate = sortedYears.find((y) => y !== year && !nextArchivados.includes(y));
+      if (openCandidate) {
+        nextAnioActivo = openCandidate;
+      }
+    }
+
     await saveGestionEscolarToFirebase(updatedGestion);
     await saveGestionActivaToFirebase({
       ...gestionActiva,
+      anioActivo: nextAnioActivo,
       aniosArchivados: nextArchivados,
       updatedAt: nowIso
     });
@@ -167,13 +176,13 @@ export default function GestionEscolarModal({
       eventType: "GESTION_ARCHIVE_TOGGLED",
       actorRole: currentUser.role,
       targetPath: `gestiones/${year}`,
-      details: `Gestión ${year} cambiada a ${nextSoloLectura ? "Archivo Protegido (Solo Lectura)" : "Edición Habilitada"}`,
+      details: `Gestión ${year} cambiada a ${nextSoloLectura ? "Cerrada (Solo Lectura)" : "Abierta (Edición Activa)"}`,
       anioGestion: year
     });
     onNotify(
       nextSoloLectura
-        ? `Gestión ${year} protegida en modo Histórico (solo lectura).`
-        : `Edición habilitada temporalmente para la Gestión ${year}.`,
+        ? `Gestión ${year} cerrada en modo Archivo Histórico (solo lectura).`
+        : `Gestión ${year} reabierta: edición habilitada para docentes y administrador.`,
       "info"
     );
   };
@@ -429,8 +438,10 @@ export default function GestionEscolarModal({
                           isSelected ? "text-slate-300" : "text-slate-500"
                         }`}
                       >
-                        {year === LEGACY_ARCHIVE_YEAR
-                          ? "Archivo histórico completo 2026 (docentes, AIP, biblioteca, calendario y fichas preservados intactos)."
+                        {isArchived
+                          ? `Gestión ${year} cerrada en solo lectura (docentes, AIP, biblioteca, calendario y fichas preservados intactos).`
+                          : year === LEGACY_ARCHIVE_YEAR
+                          ? "Gestión escolar 2026 abierta y editable (docentes, AIP, biblioteca, calendario y fichas) hasta su cierre manual."
                           : meta?.denominacionOficial || `Administración y registros propios del año escolar ${year}.`}
                       </p>
                     </div>
@@ -473,18 +484,32 @@ export default function GestionEscolarModal({
                         <button
                           type="button"
                           onClick={() => handleToggleReadOnly(year)}
-                          className={`p-1.5 rounded-lg cursor-pointer border ${
-                            isSelected
-                              ? "border-white/20 text-slate-200 hover:bg-white/10"
-                              : "border-slate-300 text-slate-600 bg-white hover:bg-slate-100"
+                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer border ${
+                            isArchived
+                              ? isSelected
+                                ? "border-emerald-400/40 text-emerald-300 hover:bg-emerald-500/20"
+                                : "border-emerald-300 text-emerald-800 bg-emerald-50 hover:bg-emerald-100"
+                              : isSelected
+                              ? "border-amber-400/40 text-amber-300 hover:bg-amber-500/20"
+                              : "border-amber-300 text-amber-900 bg-amber-50 hover:bg-amber-100"
                           }`}
                           title={
                             isArchived
-                              ? "Desbloquear temporalmente la edición de este archivo"
-                              : "Proteger esta gestión como archivo de solo lectura"
+                              ? "Reabrir esta gestión para permitir edición nuevamente"
+                              : "Cerrar esta gestión y pasarla a modo Histórico (solo lectura)"
                           }
                         >
-                          {isArchived ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                          {isArchived ? (
+                            <>
+                              <Unlock className="w-3.5 h-3.5" />
+                              <span>Reabrir edición</span>
+                            </>
+                          ) : (
+                            <>
+                              <Lock className="w-3.5 h-3.5" />
+                              <span>Cerrar gestión</span>
+                            </>
+                          )}
                         </button>
                       )}
                     </div>

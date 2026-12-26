@@ -59,6 +59,7 @@ import TeacherForm from "./components/TeacherForm";
 import TeacherTable from "./components/TeacherTable";
 import TeacherDetailModal from "./components/TeacherDetailModal";
 import TeacherBulkUpload from "./components/TeacherBulkUpload";
+import TeacherCentralImportPanel from "./components/TeacherCentralImportPanel";
 import AipForm from "./components/AipForm";
 import AipTable from "./components/AipTable";
 import AipStats from "./components/AipStats";
@@ -91,7 +92,8 @@ import {
   FileSpreadsheet,
   GraduationCap,
   Archive,
-  Lock
+  Lock,
+  Database
 } from "lucide-react";
 
 function buildStandardPeruHolidaysForYear(year: number): FechaEspecial[] {
@@ -131,7 +133,7 @@ function buildStandardPeruHolidaysForYear(year: number): FechaEspecial[] {
 export default function App() {
   // Navigation State
   const [activeTab, setActiveTab] = useState<ActiveTabType>("dashboard");
-  const [docenteSubTab, setDocenteSubTab] = useState<"directorio" | "registro" | "excel">("directorio");
+  const [docenteSubTab, setDocenteSubTab] = useState<"directorio" | "registro" | "importar_central" | "excel">("directorio");
   const [aipSubTab, setAipSubTab] = useState<"historial" | "registro">("historial");
 
   // System Modules
@@ -207,20 +209,16 @@ export default function App() {
   }, []);
 
   // Compute read-only status for the currently viewed school year
+  // A school year only enters read-only mode once the Administrator explicitly closes/archives it.
   const isReadOnlyYear = useMemo(() => {
     const yearDoc = gestionesMap[selectedYear];
     const archivedInConfig = gestionActiva.aniosArchivados.includes(selectedYear);
-
-    // Non-admins can NEVER modify the 2026 legacy archive (also enforced in firestore.rules)
-    if (currentUser?.role !== "admin" && selectedYear === LEGACY_ARCHIVE_YEAR) {
-      return true;
-    }
 
     if (yearDoc) {
       return yearDoc.soloLectura === true;
     }
     return archivedInConfig;
-  }, [gestionesMap, gestionActiva.aniosArchivados, selectedYear, currentUser?.role]);
+  }, [gestionesMap, gestionActiva.aniosArchivados, selectedYear]);
 
   // 1. Direct password / DNI session ready without mandatory email verification
 
@@ -519,6 +517,39 @@ export default function App() {
       setDocenteSubTab("directorio");
     } catch (e) {
       showToast(`Error durante la importación masiva: ${e instanceof Error ? e.message : String(e)}`, "error");
+    }
+  };
+
+  // Selective import from central database (e.g. 2026 -> 2027) with inline modifications
+  const handleCentralImportDocentes = async (editedDocentes: Docente[], sourceYear: number) => {
+    if (guardReadOnly()) return;
+    if (editedDocentes.length === 0) return;
+    try {
+      await Promise.all(
+        editedDocentes.map(async (docente) => {
+          await saveDocenteToFirebase(docente, selectedYear);
+          if (currentUser?.role === "admin" && docente.correo?.trim()) {
+            await syncDocenteAccessRecord(docente);
+          }
+        })
+      );
+      void recordAuditEvent({
+        eventType: "DOCENTES_COPIED_YEAR",
+        actorRole: currentUser?.role || "admin",
+        targetPath: `gestiones/${selectedYear}/docentes`,
+        details: `Incorporados ${editedDocentes.length} docentes desde la Base Central (${sourceYear}) hacia Gestión ${selectedYear} (con datos actualizados).`,
+        anioGestion: selectedYear
+      });
+      showToast(
+        `¡Se incorporaron ${editedDocentes.length} docente(s) desde ${sourceYear} hacia Gestión ${selectedYear}! Los registros de ${sourceYear} permanecen intactos.`,
+        "success"
+      );
+      setDocenteSubTab("directorio");
+    } catch (e) {
+      showToast(
+        `Error al incorporar docentes desde la Base Central: ${e instanceof Error ? e.message : String(e)}`,
+        "error"
+      );
     }
   };
 
@@ -880,30 +911,32 @@ export default function App() {
 
         {/* Right Main Content Stage */}
         <main className="flex-1 min-w-0 space-y-6">
-          {/* Unmistakable Historical Archive Banner whenever viewing 2026 or any read-only year */}
-          {(isReadOnlyYear || selectedYear === LEGACY_ARCHIVE_YEAR) && (
+          {/* Historical Read-Only Archive Banner (ONLY when Administrator has closed this year) */}
+          {isReadOnlyYear ? (
             <div className="bg-amber-50 border-2 border-amber-300 rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
               <div className="flex items-start sm:items-center gap-3">
                 <div className="w-9 h-9 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center shrink-0">
-                  {isReadOnlyYear ? <Lock className="w-4 h-4" /> : <Archive className="w-4 h-4" />}
+                  <Lock className="w-4 h-4" />
                 </div>
                 <div>
                   <p className="text-xs font-black uppercase tracking-wider text-amber-950">
-                    MODO HISTÓRICO {selectedYear} — {isReadOnlyYear ? "ARCHIVO PROTEGIDO (SOLO LECTURA)" : "EDICIÓN DESBLOQUEADA POR ADMIN"}
+                    GESTIÓN {selectedYear} CERRADA — ARCHIVO HISTÓRICO (SOLO LECTURA)
                   </p>
                   <p className="text-[11px] text-amber-800 font-medium">
-                    Está consultando los registros originales del año {selectedYear}. Sus datos están intactos y separados de la nueva Gestión {gestionActiva.anioActivo}.
+                    Esta gestión fue cerrada por el Administrador PIP. Sus registros están protegidos e intactos; cambie a una gestión abierta para registrar o editar.
                   </p>
                 </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setSelectedYear(gestionActiva.anioActivo)}
-                  className="px-3.5 py-2 rounded-xl bg-[#0B1E36] hover:bg-slate-800 text-white text-xs font-black transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  Volver a Gestión {gestionActiva.anioActivo}
-                </button>
+                {selectedYear !== gestionActiva.anioActivo && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedYear(gestionActiva.anioActivo)}
+                    className="px-3.5 py-2 rounded-xl bg-[#0B1E36] hover:bg-slate-800 text-white text-xs font-black transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    Ir a Gestión {gestionActiva.anioActivo}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setIsGestionModalOpen(true)}
@@ -913,7 +946,39 @@ export default function App() {
                 </button>
               </div>
             </div>
-          )}
+          ) : selectedYear !== gestionActiva.anioActivo ? (
+            <div className="bg-blue-50 border border-blue-200 rounded-2xl px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-2xs">
+              <div className="flex items-start sm:items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
+                  <Calendar className="w-4 h-4" />
+                </div>
+                <div>
+                  <p className="text-xs font-black uppercase tracking-wider text-blue-950">
+                    GESTIÓN {selectedYear} ABIERTA — EDICIÓN ACTIVA
+                  </p>
+                  <p className="text-[11px] text-blue-800 font-medium">
+                    Los docentes y el administrador pueden registrar y editar normalmente en {selectedYear} hasta que el Administrador cierre esta gestión.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setSelectedYear(gestionActiva.anioActivo)}
+                  className="px-3 py-1.5 rounded-xl bg-[#0B1E36] hover:bg-slate-800 text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Cambiar a {gestionActiva.anioActivo}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsGestionModalOpen(true)}
+                  className="px-3 py-1.5 rounded-xl bg-white hover:bg-blue-100 text-blue-950 border border-blue-200 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Gestionar años
+                </button>
+              </div>
+            </div>
+          ) : null}
 
           {/* Breadcrumb Navigation & Action Ribbon */}
           <div className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1098,7 +1163,7 @@ export default function App() {
                         AÑO ESCOLAR {selectedYear}
                       </p>
                       <p className="text-[10px] text-slate-500 font-mono">
-                        {isReadOnlyYear ? "Histórico · Solo lectura" : "Activa · Cambiar / Histórico 2026"}
+                        {isReadOnlyYear ? "Cerrada · Solo lectura" : "Abierta · Cambiar de gestión"}
                       </p>
                     </button>
 
@@ -1473,16 +1538,16 @@ export default function App() {
                   </h4>
                   <div className="space-y-2.5 text-xs text-slate-600">
                     <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70 space-y-1">
-                      <p className="font-extrabold text-slate-800 text-[11px]">Histórico 2026 protegido</p>
+                      <p className="font-extrabold text-slate-800 text-[11px]">Gestiones 2026 y 2027 separadas</p>
                       <p className="text-[11px] text-slate-500">
-                        Use el selector de año superior para consultar todos los docentes y registros de 2026 sin alterar la nueva Gestión 2027.
+                        Use el selector de año superior para trabajar en 2026 o 2027 de forma independiente y cerrar 2026 cuando usted lo decida.
                       </p>
                     </div>
 
                     <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70 space-y-1">
-                      <p className="font-extrabold text-slate-800 text-[11px]">Acceso verificado por correo Google</p>
+                      <p className="font-extrabold text-slate-800 text-[11px]">Control de acceso y auditoría</p>
                       <p className="text-[11px] text-slate-500">
-                        Administre cuentas autorizadas, solicitudes pendientes y bitácora de auditoría desde el botón de Seguridad.
+                        Administre la clave de administrador, cuentas autorizadas y la bitácora de auditoría desde el botón de Seguridad.
                       </p>
                     </div>
                   </div>
@@ -1508,11 +1573,11 @@ export default function App() {
                   </p>
                 </div>
 
-                <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 shrink-0">
+                <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 shrink-0">
                   <button
                     type="button"
                     onClick={() => setDocenteSubTab("directorio")}
-                    className={`px-3.5 py-1.5 text-xs font-bold uppercase tracking-wider rounded-lg transition-all cursor-pointer ${
+                    className={`px-3 py-1.5 text-xs font-bold uppercase tracking-wider rounded-lg transition-all cursor-pointer ${
                       docenteSubTab === "directorio"
                         ? "bg-blue-600 text-white shadow-sm"
                         : "text-slate-600 hover:text-slate-900"
@@ -1528,7 +1593,7 @@ export default function App() {
                           setEditingDocente(null);
                           setDocenteSubTab("registro");
                         }}
-                        className={`px-3.5 py-1.5 text-xs font-bold uppercase tracking-wider rounded-lg transition-all cursor-pointer ${
+                        className={`px-3 py-1.5 text-xs font-bold uppercase tracking-wider rounded-lg transition-all cursor-pointer ${
                           docenteSubTab === "registro" && !editingDocente
                             ? "bg-blue-600 text-white shadow-sm"
                             : "text-slate-600 hover:text-slate-900"
@@ -1540,9 +1605,25 @@ export default function App() {
                         type="button"
                         onClick={() => {
                           setEditingDocente(null);
+                          setDocenteSubTab("importar_central");
+                        }}
+                        className={`px-3 py-1.5 text-xs font-bold uppercase tracking-wider rounded-lg transition-all cursor-pointer inline-flex items-center gap-1.5 ${
+                          docenteSubTab === "importar_central"
+                            ? "bg-[#0B1E36] text-white shadow-sm"
+                            : "text-blue-800 hover:bg-blue-50"
+                        }`}
+                        title="Importar varios docentes que continúan desde la Base Central (ej. 2026) y modificar sus datos antes de guardar"
+                      >
+                        <Database className="w-3.5 h-3.5" />
+                        <span>Base Central</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingDocente(null);
                           setDocenteSubTab("excel");
                         }}
-                        className={`px-3.5 py-1.5 text-xs font-bold uppercase tracking-wider rounded-lg transition-all cursor-pointer ${
+                        className={`px-3 py-1.5 text-xs font-bold uppercase tracking-wider rounded-lg transition-all cursor-pointer ${
                           docenteSubTab === "excel"
                             ? "bg-blue-600 text-white shadow-sm"
                             : "text-slate-600 hover:text-slate-900"
@@ -1556,7 +1637,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setDocenteSubTab("registro")}
-                      className="px-3.5 py-1.5 text-xs font-bold uppercase tracking-wider rounded-lg bg-orange-500 text-white shadow-sm"
+                      className="px-3 py-1.5 text-xs font-bold uppercase tracking-wider rounded-lg bg-orange-500 text-white shadow-sm"
                     >
                       Editando
                     </button>
@@ -1585,6 +1666,35 @@ export default function App() {
 
               {docenteSubTab === "directorio" && (
                 <div className="space-y-6 animate-fadeIn">
+                  {!isReadOnlyYear && selectedYear !== LEGACY_ARCHIVE_YEAR && (
+                    <div className="bg-blue-50/80 border border-blue-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-start sm:items-center gap-3">
+                        <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
+                          <Database className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <p className="text-xs font-black text-blue-950">
+                            ¿Docentes que continúan en la Gestión {selectedYear}?
+                          </p>
+                          <p className="text-[11px] text-blue-800">
+                            Importe varios docentes desde su Base Central (2026) y ajuste su nuevo grado, sección, condición o datos de contacto antes de guardarlos en {selectedYear}.
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingDocente(null);
+                          setDocenteSubTab("importar_central");
+                        }}
+                        className="shrink-0 px-4 py-2 rounded-xl bg-[#0B1E36] hover:bg-slate-800 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                      >
+                        <Database className="w-3.5 h-3.5" />
+                        <span>Importar desde Base Central</span>
+                      </button>
+                    </div>
+                  )}
+
                   <TeacherStats docentes={docentes} />
                   <TeacherTable
                     docentes={docentes}
@@ -1603,13 +1713,25 @@ export default function App() {
               {docenteSubTab === "registro" && !isReadOnlyYear && (
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start w-full animate-fadeIn">
                   <div className="lg:col-span-8 bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4">
-                    <div className="border-b border-slate-100 pb-3">
-                      <p className="text-xs font-black uppercase text-blue-700 tracking-wider">
-                        {editingDocente ? `Actualizar Datos de Docente (${selectedYear})` : `Registrar Nuevo Docente (${selectedYear})`}
-                      </p>
-                      <p className="text-[10px] text-slate-500 mt-0.5">
-                        Al incluir su correo Gmail, el docente quedará automáticamente autorizado para ingresar con Google.
-                      </p>
+                    <div className="border-b border-slate-100 pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-black uppercase text-blue-700 tracking-wider">
+                          {editingDocente ? `Actualizar Datos de Docente (${selectedYear})` : `Registrar Nuevo Docente (${selectedYear})`}
+                        </p>
+                        <p className="text-[10px] text-slate-500 mt-0.5">
+                          El DNI y celular permiten el ingreso docente directo; el correo también queda listo para autorización Google.
+                        </p>
+                      </div>
+                      {!editingDocente && selectedYear !== LEGACY_ARCHIVE_YEAR && (
+                        <button
+                          type="button"
+                          onClick={() => setDocenteSubTab("importar_central")}
+                          className="shrink-0 px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Database className="w-3.5 h-3.5" />
+                          <span>Traer de Base Central 2026</span>
+                        </button>
+                      )}
                     </div>
                     <TeacherForm
                       initialData={editingDocente}
@@ -1629,16 +1751,26 @@ export default function App() {
                         Pautas Institucionales
                       </p>
                       <p className="text-[11px] text-slate-600 leading-relaxed">
-                        El DNI identifica al docente dentro de la Gestión {selectedYear} y su correo Google habilita su acceso personal verificado.
+                        El DNI identifica al docente dentro de la Gestión {selectedYear}. Si el docente ya trabajó en 2026, puede traer sus datos desde la pestaña <b>Base Central</b> y modificar solo lo que cambió.
                       </p>
                       <ul className="list-disc list-inside space-y-1 text-[11px] text-slate-500">
                         <li>Apellidos y nombres completos.</li>
-                        <li>Correo Gmail institucional o personal.</li>
+                        <li>DNI (8 dígitos) y celular (9 dígitos).</li>
                         <li>Grado, sección y especialidad asignados.</li>
                       </ul>
                     </div>
                   </div>
                 </div>
+              )}
+
+              {docenteSubTab === "importar_central" && !isReadOnlyYear && (
+                <TeacherCentralImportPanel
+                  targetYear={selectedYear}
+                  availableYears={gestionActiva.aniosDisponibles}
+                  existingDocentesInTarget={docentes}
+                  onImportDocentes={handleCentralImportDocentes}
+                  onCancel={() => setDocenteSubTab("directorio")}
+                />
               )}
 
               {docenteSubTab === "excel" && !isReadOnlyYear && (

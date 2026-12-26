@@ -83,7 +83,7 @@ export const DEFAULT_GESTION_ACTIVA: GestionActivaConfig = {
   id: 'gestion_activa',
   anioActivo: DEFAULT_ACTIVE_YEAR,
   aniosDisponibles: [LEGACY_ARCHIVE_YEAR, DEFAULT_ACTIVE_YEAR],
-  aniosArchivados: [LEGACY_ARCHIVE_YEAR],
+  aniosArchivados: [],
   transicionDniHabilitada: true,
   transicionDniHasta: DEFAULT_TRANSICION_DNI_HASTA,
   updatedAt: new Date().toISOString()
@@ -94,10 +94,10 @@ export const DEFAULT_GESTIONES: Record<number, GestionEscolar> = {
     anio: 2026,
     nombre: 'Gestión Escolar 2026',
     denominacionOficial: 'Año de la Esperanza y el Fortalecimiento de la Democracia',
-    estado: 'cerrada',
-    soloLectura: true,
+    estado: 'activa',
+    soloLectura: false,
     createdAt: '2026-01-01T00:00:00.000Z',
-    updatedAt: '2026-12-31T23:59:59.000Z'
+    updatedAt: new Date().toISOString()
   },
   2027: {
     anio: 2027,
@@ -1009,7 +1009,7 @@ export async function getGestionActivaOnce(): Promise<GestionActivaConfig> {
               (a, b) => b - a
             )
           : [DEFAULT_ACTIVE_YEAR, LEGACY_ARCHIVE_YEAR];
-      const archivados = Array.isArray(raw.aniosArchivados) ? raw.aniosArchivados : [LEGACY_ARCHIVE_YEAR];
+      const archivados = Array.isArray(raw.aniosArchivados) ? raw.aniosArchivados : [];
       return {
         id: 'gestion_activa',
         anioActivo: typeof raw.anioActivo === 'number' ? raw.anioActivo : DEFAULT_ACTIVE_YEAR,
@@ -1423,7 +1423,7 @@ export function subscribeGestionActiva(
           : [DEFAULT_ACTIVE_YEAR, LEGACY_ARCHIVE_YEAR];
         const archivados = Array.isArray(raw.aniosArchivados)
           ? raw.aniosArchivados
-          : [LEGACY_ARCHIVE_YEAR];
+          : [];
         onUpdate({
           id: 'gestion_activa',
           anioActivo: typeof raw.anioActivo === 'number' ? raw.anioActivo : DEFAULT_ACTIVE_YEAR,

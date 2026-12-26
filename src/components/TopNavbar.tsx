@@ -181,7 +181,7 @@ export default function TopNavbar({
                   ? "bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-900"
                   : "bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-900"
               }`}
-              title="Cambiar entre Gestión Escolar 2027 e Histórico Anual 2026"
+              title="Cambiar entre Gestión Escolar 2026 y Gestión Escolar 2027"
             >
               {isReadOnlyYear ? (
                 <Archive className="w-3.5 h-3.5 text-amber-600 shrink-0" />
