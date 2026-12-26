@@ -1179,21 +1179,24 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Clean 2027 onboarding helper when no teachers registered yet */}
-              {selectedYear >= DEFAULT_ACTIVE_YEAR && docentes.length === 0 && currentUser.role === "admin" && (
+              {/* Clean 2027+ onboarding helper when no teachers registered yet */}
+              {selectedYear > LEGACY_ARCHIVE_YEAR && docentes.length === 0 && currentUser.role === "admin" && (
                 <div className="bg-blue-50 border border-blue-200 rounded-2xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
                   <div className="space-y-1">
                     <p className="text-xs font-black uppercase tracking-wider text-blue-900">
                       Gestión {selectedYear} iniciada limpia (sin docentes de prueba)
                     </p>
                     <p className="text-xs text-blue-800">
-                      La carga automática de docentes de ejemplo ha sido desactivada. Puede importar docentes reales desde el <strong>Histórico 2026</strong> o cargar su nuevo padrón {selectedYear} por Excel / formulario.
+                      La carga automática de docentes de ejemplo ha sido desactivada. Puede importar docentes reales desde la <strong>Base Central 2026</strong> o cargar su nuevo padrón {selectedYear} por Excel / formulario.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      onClick={() => setIsGestionModalOpen(true)}
+                      onClick={() => {
+                        setActiveTab("docentes");
+                        setDocenteSubTab("importar_central");
+                      }}
                       className="px-3.5 py-2 rounded-xl bg-[#0B1E36] hover:bg-slate-800 text-white text-xs font-black cursor-pointer"
                     >
                       Importar desde 2026

@@ -68,7 +68,8 @@ googleProvider.setCustomParameters({
 export const DEFAULT_ADMIN_EMAIL = 'martinherickcahuanamendoza@gmail.com';
 export const ADMIN_PASS_KDF_TAG = 'admin_pip_v2';
 export const LEGACY_ARCHIVE_YEAR = 2026;
-export const DEFAULT_ACTIVE_YEAR = 2027;
+export const NEXT_GESTION_YEAR = 2027;
+export const DEFAULT_ACTIVE_YEAR = 2026;
 export const DEFAULT_TRANSICION_DNI_HASTA = '2027-01-15';
 
 export const DEFAULT_SECURITY_CONFIG: SecurityConfig = {
@@ -82,7 +83,7 @@ export const DEFAULT_SECURITY_CONFIG: SecurityConfig = {
 export const DEFAULT_GESTION_ACTIVA: GestionActivaConfig = {
   id: 'gestion_activa',
   anioActivo: DEFAULT_ACTIVE_YEAR,
-  aniosDisponibles: [LEGACY_ARCHIVE_YEAR, DEFAULT_ACTIVE_YEAR],
+  aniosDisponibles: [NEXT_GESTION_YEAR, LEGACY_ARCHIVE_YEAR],
   aniosArchivados: [],
   transicionDniHabilitada: true,
   transicionDniHasta: DEFAULT_TRANSICION_DNI_HASTA,
@@ -1005,10 +1006,10 @@ export async function getGestionActivaOnce(): Promise<GestionActivaConfig> {
       const raw = snap.data() as Partial<GestionActivaConfig>;
       const disponibles =
         Array.isArray(raw.aniosDisponibles) && raw.aniosDisponibles.length > 0
-          ? Array.from(new Set([...raw.aniosDisponibles, LEGACY_ARCHIVE_YEAR, DEFAULT_ACTIVE_YEAR])).sort(
+          ? Array.from(new Set([...raw.aniosDisponibles, LEGACY_ARCHIVE_YEAR, NEXT_GESTION_YEAR])).sort(
               (a, b) => b - a
             )
-          : [DEFAULT_ACTIVE_YEAR, LEGACY_ARCHIVE_YEAR];
+          : [NEXT_GESTION_YEAR, LEGACY_ARCHIVE_YEAR];
       const archivados = Array.isArray(raw.aniosArchivados) ? raw.aniosArchivados : [];
       return {
         id: 'gestion_activa',
@@ -1419,8 +1420,8 @@ export function subscribeGestionActiva(
       if (snapshot.exists()) {
         const raw = snapshot.data() as Partial<GestionActivaConfig>;
         const disponibles = Array.isArray(raw.aniosDisponibles) && raw.aniosDisponibles.length > 0
-          ? Array.from(new Set([...raw.aniosDisponibles, LEGACY_ARCHIVE_YEAR, DEFAULT_ACTIVE_YEAR])).sort((a, b) => b - a)
-          : [DEFAULT_ACTIVE_YEAR, LEGACY_ARCHIVE_YEAR];
+          ? Array.from(new Set([...raw.aniosDisponibles, LEGACY_ARCHIVE_YEAR, NEXT_GESTION_YEAR])).sort((a, b) => b - a)
+          : [NEXT_GESTION_YEAR, LEGACY_ARCHIVE_YEAR];
         const archivados = Array.isArray(raw.aniosArchivados)
           ? raw.aniosArchivados
           : [];
