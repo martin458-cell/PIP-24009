@@ -15,8 +15,9 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = 3000;
 
-// Disable Express fingerprinting header
+// Disable Express fingerprinting header and trust Cloud Run reverse proxy IP
 app.disable("x-powered-by");
+app.set("trust proxy", 1);
 
 // Load Firebase Project ID & Database ID from firebase-applet-config.json
 let FIREBASE_PROJECT_ID = "";
@@ -104,28 +105,52 @@ interface FirestoreSecurityDoc {
   fields?: Record<string, { stringValue?: string; integerValue?: string; doubleValue?: number; booleanValue?: boolean }>;
 }
 
-async function fetchFirestoreSecurityDoc(): Promise<FirestoreSecurityDoc | null> {
+type FirestoreSecurityFetchResult =
+  | { status: "ok"; doc: FirestoreSecurityDoc }
+  | { status: "not_found" }
+  | { status: "error" };
+
+async function fetchFirestoreSecurityDocResult(): Promise<FirestoreSecurityFetchResult> {
   const url = getFirestoreSecurityDocUrl();
-  if (!url) return null;
+  if (!url) return { status: "error" };
   try {
     const resp = await fetch(url, { method: "GET" });
-    if (resp.status === 404) return null;
-    if (!resp.ok) return null;
-    return (await resp.json()) as FirestoreSecurityDoc;
+    if (resp.status === 404) return { status: "not_found" };
+    if (!resp.ok) return { status: "error" };
+    return { status: "ok", doc: (await resp.json()) as FirestoreSecurityDoc };
   } catch {
-    return null;
+    return { status: "error" };
   }
 }
 
+async function fetchFirestoreSecurityDoc(): Promise<FirestoreSecurityDoc | null> {
+  const result = await fetchFirestoreSecurityDocResult();
+  return result.status === "ok" ? result.doc : null;
+}
+
 async function getStoredAdminCreds(): Promise<AdminStoredCreds | null> {
-  const docData = await fetchFirestoreSecurityDoc();
-  const hashHex = docData?.fields?.adminPassHash?.stringValue;
-  const saltHex = docData?.fields?.adminPassSalt?.stringValue;
+  const result = await fetchFirestoreSecurityDocResult();
+  if (result.status === "error") {
+    return cachedAdminCreds;
+  }
+  if (result.status === "not_found") {
+    cachedAdminCreds = null;
+    return null;
+  }
+  const hashHex = result.doc.fields?.adminPassHash?.stringValue;
+  const saltHex = result.doc.fields?.adminPassSalt?.stringValue;
   if (isValidHex64(hashHex) && isValidHex32(saltHex)) {
     cachedAdminCreds = { hashHex, saltHex };
     return cachedAdminCreds;
   }
-  return cachedAdminCreds;
+  cachedAdminCreds = null;
+  return null;
+}
+
+async function getConfiguredAdminEmail(): Promise<string> {
+  const docData = await fetchFirestoreSecurityDoc();
+  const configured = docData?.fields?.adminEmail?.stringValue?.trim().toLowerCase();
+  return configured || DEFAULT_ADMIN_EMAIL_META;
 }
 
 async function persistAdminCredsToFirestore(hashHex: string, saltHex: string): Promise<boolean> {
@@ -404,7 +429,7 @@ function requireAdminSession(
 // =========================================================================
 const RATE_WINDOW_MS = 15 * 60 * 1000;
 const RATE_MAX_REQUESTS = 20;
-const AUTH_MAX_REQUESTS = 12;
+const AUTH_MAX_REQUESTS = 15;
 const rateBuckets = new Map<string, number[]>();
 const authBuckets = new Map<string, number[]>();
 
@@ -523,6 +548,7 @@ app.post("/api/auth/admin-login", authRateLimiter, async (req: Request, res: Res
           error: "Clave de Administrador PIP incorrecta.",
         });
       }
+      authBuckets.delete(req.ip || "unknown");
       const token = issueSessionToken("admin_pip", "admin");
       return res.json({ token, mode: "env" });
     }
@@ -542,6 +568,7 @@ app.post("/api/auth/admin-login", authRateLimiter, async (req: Request, res: Res
       });
     }
 
+    authBuckets.delete(req.ip || "unknown");
     const token = issueSessionToken("admin_pip", "admin");
     return res.json({ token, mode: "stored" });
   } catch (err) {
@@ -605,6 +632,71 @@ app.post(
     }
   }
 );
+
+app.post("/api/auth/admin-reset", authRateLimiter, async (req: Request, res: Response) => {
+  try {
+    if (getEnvAdminPasscode()) {
+      return res.status(400).json({
+        error:
+          "La clave de administrador está controlada por la variable ADMIN_PASSCODE en Settings → Secrets. Actualícela o elimínela allí.",
+      });
+    }
+
+    const authHeader = req.headers.authorization || "";
+    if (!authHeader.startsWith("Bearer ")) {
+      return res.status(401).json({
+        error:
+          "Se requiere verificar su identidad de propietario institucional para restablecer la clave.",
+      });
+    }
+
+    const idToken = authHeader.slice(7).trim();
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified || !verified.email) {
+      return res.status(401).json({
+        error:
+          "No se pudo verificar la credencial de propietario. Intente nuevamente con su cuenta de Google institucional.",
+      });
+    }
+
+    const allowedOwnerEmail = await getConfiguredAdminEmail();
+    if (verified.email.toLowerCase().trim() !== allowedOwnerEmail.toLowerCase().trim()) {
+      return res.status(403).json({
+        error:
+          "La cuenta seleccionada no corresponde al propietario Administrador PIP autorizado para restablecer la clave.",
+      });
+    }
+
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const newPassword = typeof body.newPassword === "string" ? body.newPassword.trim() : "";
+    if (newPassword.length < 6 || newPassword.length > 128) {
+      return res.status(400).json({
+        error: "La nueva clave de Administrador PIP debe tener entre 6 y 128 caracteres.",
+      });
+    }
+
+    const saltHex = crypto.randomBytes(16).toString("hex");
+    const hashHex = derivePbkdf2Sha256Hex(newPassword, saltHex);
+    cachedAdminCreds = { hashHex, saltHex };
+
+    const persisted = await persistAdminCredsToFirestore(hashHex, saltHex);
+    authBuckets.delete(req.ip || "unknown");
+    const token = issueSessionToken("admin_pip", "admin");
+
+    return res.json({
+      token,
+      persisted,
+      adminPassHash: hashHex,
+      adminPassSalt: saltHex,
+      mode: "stored",
+    });
+  } catch (err) {
+    console.error("Error in /api/auth/admin-reset:", err);
+    return res.status(500).json({
+      error: "No se pudo restablecer la clave de Administrador PIP.",
+    });
+  }
+});
 
 function cleanBoundedString(val: unknown, maxLen: number): string {
   if (typeof val !== "string") return "";

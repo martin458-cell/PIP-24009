@@ -446,6 +446,112 @@ export async function changeAdminPassword(
   }
 }
 
+export async function resetAdminPasswordWithOwnerVerification(
+  newPassword: string
+): Promise<AuthResolutionResult> {
+  const cleanPass = (newPassword || '').trim();
+  if (cleanPass.length < 6 || cleanPass.length > 128) {
+    return {
+      isAuthorized: false,
+      rejectionReason: 'La nueva clave de Administrador PIP debe tener entre 6 y 128 caracteres.'
+    };
+  }
+
+  let idToken = '';
+  try {
+    googleProvider.setCustomParameters({
+      prompt: 'select_account',
+      login_hint: DEFAULT_ADMIN_EMAIL
+    });
+    const result = await signInWithPopup(auth, googleProvider);
+    idToken = await result.user.getIdToken(true);
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      return {
+        isAuthorized: false,
+        rejectionReason: 'Verificación cancelada. Complete el inicio con su cuenta propietaria para guardar la nueva clave.'
+      };
+    }
+    if (code === 'auth/popup-blocked') {
+      return {
+        isAuthorized: false,
+        rejectionReason:
+          'El navegador bloqueó la ventana de verificación. Permita ventanas emergentes o defina el secreto ADMIN_PASSCODE en Settings → Secrets.'
+      };
+    }
+    return {
+      isAuthorized: false,
+      rejectionReason:
+        'No se pudo abrir la verificación de propietario. Si está en una vista previa sin popups, puede definir ADMIN_PASSCODE en Settings → Secrets.'
+    };
+  }
+
+  try {
+    const resp = await fetch('/api/auth/admin-reset', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`
+      },
+      body: JSON.stringify({ newPassword: cleanPass })
+    });
+
+    const data = (await resp.json().catch(() => ({}))) as {
+      token?: string;
+      persisted?: boolean;
+      adminPassHash?: string;
+      adminPassSalt?: string;
+      error?: string;
+    };
+
+    if (!resp.ok || !data.token) {
+      await fbSignOut(auth).catch(() => undefined);
+      return {
+        isAuthorized: false,
+        rejectionReason:
+          data.error || 'No se pudo restablecer la clave de Administrador PIP.'
+      };
+    }
+
+    if (!data.persisted && data.adminPassHash && data.adminPassSalt) {
+      try {
+        const snap = await getDoc(doc(db, CONFIG_COLL, SECURITY_DOC_ID));
+        const existing = snap.exists() ? (snap.data() as Partial<SecurityConfig>) : {};
+        await saveSecurityConfigToFirebase({
+          ...DEFAULT_SECURITY_CONFIG,
+          ...existing,
+          id: 'seguridad',
+          adminEmail: existing.adminEmail || DEFAULT_ADMIN_EMAIL,
+          adminPassHash: data.adminPassHash,
+          adminPassSalt: data.adminPassSalt,
+          updatedAt: new Date().toISOString()
+        });
+      } catch (e) {
+        console.warn('Could not mirror reset admin hash to Firestore:', e);
+      }
+    }
+
+    await fbSignOut(auth).catch(() => undefined);
+
+    const authUser = buildAdminAuthUser();
+    setActiveSessionContext(authUser, data.token);
+    return {
+      isAuthorized: true,
+      authUser
+    };
+  } catch {
+    await fbSignOut(auth).catch(() => undefined);
+    return {
+      isAuthorized: false,
+      rejectionReason: 'Error de conexión con el servidor al restablecer la clave de Administrador PIP.'
+    };
+  }
+}
+
 // =========================================================================
 // Firebase Auth (Google Sign-In Only — Cryptographically Verified)
 // =========================================================================

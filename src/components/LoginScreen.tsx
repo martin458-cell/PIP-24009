@@ -10,7 +10,9 @@ import {
   Eye,
   EyeOff,
   KeyRound,
-  CheckCircle2
+  CheckCircle2,
+  RotateCcw,
+  ArrowLeft
 } from "lucide-react";
 import { SCHOOL_LOGO_PATH } from "../assets/schoolLogo";
 import { AuthUser } from "../types";
@@ -18,6 +20,7 @@ import {
   getAdminAuthStatus,
   setupInitialAdminPassword,
   authenticateAdminWithPassword,
+  resetAdminPasswordWithOwnerVerification,
   authenticateDocenteWithDniCelular,
   DEFAULT_ACTIVE_YEAR
 } from "../firebase";
@@ -38,6 +41,8 @@ export default function LoginScreen({
   // Admin passcode status & form state
   const [isCheckingStatus, setIsCheckingStatus] = useState(true);
   const [adminConfigured, setAdminConfigured] = useState<boolean>(true);
+  const [adminAuthMode, setAdminAuthMode] = useState<"env" | "stored" | "unconfigured">("stored");
+  const [showResetForm, setShowResetForm] = useState(false);
   const [adminPassword, setAdminPassword] = useState("");
   const [confirmAdminPassword, setConfirmAdminPassword] = useState("");
   const [showAdminPassword, setShowAdminPassword] = useState(false);
@@ -58,6 +63,7 @@ export default function LoginScreen({
       .then((status) => {
         if (!active) return;
         setAdminConfigured(status.configured);
+        setAdminAuthMode(status.mode);
       })
       .finally(() => {
         if (active) setIsCheckingStatus(false);
@@ -138,6 +144,44 @@ export default function LoginScreen({
       }
     } catch {
       setLocalError("No se pudo verificar la clave en este momento. Intente nuevamente.");
+    } finally {
+      setIsVerifyingAdmin(false);
+    }
+  };
+
+  const handleAdminResetSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalError(null);
+
+    const pass = adminPassword.trim();
+    const confirm = confirmAdminPassword.trim();
+    if (pass.length < 6) {
+      setLocalError("La nueva clave de Administrador PIP debe tener al menos 6 caracteres.");
+      return;
+    }
+    if (pass !== confirm) {
+      setLocalError("La confirmación de la nueva clave no coincide. Verifique ambos campos.");
+      return;
+    }
+
+    setIsVerifyingAdmin(true);
+    try {
+      const res = await resetAdminPasswordWithOwnerVerification(pass);
+      if (res.isAuthorized && res.authUser) {
+        adminRateLimiterRef.current.reset();
+        setAdminPassword("");
+        setConfirmAdminPassword("");
+        setShowResetForm(false);
+        setAdminConfigured(true);
+        setAdminAuthMode("stored");
+        onLoginSuccess(res.authUser);
+      } else {
+        setLocalError(
+          res.rejectionReason || "No se pudo restablecer la clave de Administrador PIP."
+        );
+      }
+    } catch {
+      setLocalError("Error de conexión al intentar restablecer la clave de Administrador PIP.");
     } finally {
       setIsVerifyingAdmin(false);
     }
@@ -288,6 +332,7 @@ export default function LoginScreen({
                   type="button"
                   onClick={() => {
                     setLoginMode("docente");
+                    setShowResetForm(false);
                     setLocalError(null);
                   }}
                   className={`py-2.5 px-2 rounded-lg text-xs font-extrabold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
@@ -397,6 +442,111 @@ export default function LoginScreen({
                       )}
                     </button>
                   </form>
+                ) : showResetForm && adminAuthMode !== "env" ? (
+                  /* Owner-Verified Admin Password Reset Form */
+                  <form onSubmit={handleAdminResetSubmit} className="space-y-4">
+                    <div className="p-3.5 rounded-xl bg-amber-950/50 border border-amber-700/60 flex items-start gap-2.5 text-amber-100">
+                      <RotateCcw className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      <div className="text-[11px] leading-relaxed space-y-1">
+                        <p>
+                          <span className="font-bold text-amber-300">Restablecer clave de Administrador PIP:</span>{" "}
+                          defina su nueva clave personal. Solo para este restablecimiento se verificará una sola vez que usted es el propietario institucional; luego volverá a ingresar únicamente con esta clave.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="admin-reset-pass"
+                        className="text-[11px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5"
+                      >
+                        <KeyRound className="w-3.5 h-3.5 text-slate-400" />
+                        <span>Nueva Clave de Administrador PIP</span>
+                      </label>
+                      <div className="relative">
+                        <input
+                          id="admin-reset-pass"
+                          type={showAdminPassword ? "text" : "password"}
+                          autoComplete="new-password"
+                          minLength={6}
+                          maxLength={128}
+                          required
+                          value={adminPassword}
+                          onChange={(e) => setAdminPassword(e.target.value)}
+                          placeholder="Mínimo 6 caracteres"
+                          className="w-full px-3.5 py-2.5 pr-10 rounded-xl bg-slate-950 border border-slate-700 text-white text-sm focus:outline-hidden focus:border-red-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowAdminPassword((prev) => !prev)}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-200 cursor-pointer"
+                          aria-label={showAdminPassword ? "Ocultar clave" : "Mostrar clave"}
+                        >
+                          {showAdminPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="admin-reset-confirm"
+                        className="text-[11px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5"
+                      >
+                        <Lock className="w-3.5 h-3.5 text-slate-400" />
+                        <span>Confirmar Nueva Clave</span>
+                      </label>
+                      <input
+                        id="admin-reset-confirm"
+                        type={showAdminPassword ? "text" : "password"}
+                        autoComplete="new-password"
+                        minLength={6}
+                        maxLength={128}
+                        required
+                        value={confirmAdminPassword}
+                        onChange={(e) => setConfirmAdminPassword(e.target.value)}
+                        placeholder="Repita su nueva clave"
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white text-sm focus:outline-hidden focus:border-red-500"
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={isVerifyingAdmin}
+                      className="w-full py-3 px-4 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-extrabold text-sm shadow-lg flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                    >
+                      {isVerifyingAdmin ? (
+                        <>
+                          <div className="w-4 h-4 rounded-full border-2 border-amber-200 border-t-white animate-spin" />
+                          <span>Verificando propietario y guardando...</span>
+                        </>
+                      ) : (
+                        <>
+                          <RotateCcw className="w-4 h-4" />
+                          <span>Verificar Propietario y Guardar Nueva Clave</span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowResetForm(false);
+                        setAdminPassword("");
+                        setConfirmAdminPassword("");
+                        setLocalError(null);
+                      }}
+                      className="w-full py-2 px-3 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-300 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>Volver al ingreso con clave</span>
+                    </button>
+
+                    <div className="pt-2 border-t border-slate-800/90 text-[11px] text-slate-400 leading-relaxed">
+                      <span className="font-semibold text-slate-300">Alternativa sin ventana emergente:</span>{" "}
+                      también puede definir el secreto <span className="font-mono text-slate-200">ADMIN_PASSCODE</span> en{" "}
+                      <span className="font-semibold text-slate-300">Settings → Secrets</span> para fijar su clave inmediatamente.
+                    </div>
+                  </form>
                 ) : (
                   /* Standard Admin Password Sign-In Form */
                   <form onSubmit={handleAdminLoginSubmit} className="space-y-4">
@@ -449,10 +599,30 @@ export default function LoginScreen({
                       )}
                     </button>
 
+                    {adminAuthMode !== "env" && (
+                      <div className="text-center">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowResetForm(true);
+                            setAdminPassword("");
+                            setConfirmAdminPassword("");
+                            setLocalError(null);
+                          }}
+                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-400 hover:text-amber-300 underline underline-offset-4 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>¿No recuerda su clave o no puede ingresar? Restablecer clave</span>
+                        </button>
+                      </div>
+                    )}
+
                     <div className="pt-2 border-t border-slate-800/90 flex items-start gap-2 text-[11px] text-slate-400">
                       <Lock className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
                       <span>
-                        Clave verificada en el servidor con cifrado criptográfico. Puede cambiarla en cualquier momento desde el Centro de Seguridad.
+                        {adminAuthMode === "env"
+                          ? "Clave administrada mediante el secreto ADMIN_PASSCODE en Settings → Secrets."
+                          : "Clave verificada en el servidor con cifrado criptográfico. Puede cambiarla en cualquier momento desde el Centro de Seguridad."}
                       </span>
                     </div>
                   </form>
