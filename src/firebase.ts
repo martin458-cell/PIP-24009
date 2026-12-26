@@ -42,7 +42,13 @@ import {
   AuditLogEntry
 } from './types';
 import { INITIAL_LIBROS_STOCK } from './initialLibrosStock';
-import { isValidEmailFormat, normalizeEmailKey, sanitizeBoundedText } from './utils/security';
+import {
+  hashSecretPBKDF2,
+  verifySecretPBKDF2,
+  isValidEmailFormat,
+  normalizeEmailKey,
+  sanitizeBoundedText
+} from './utils/security';
 
 export { INITIAL_LIBROS_STOCK };
 
@@ -60,7 +66,7 @@ googleProvider.setCustomParameters({
 
 // Institutional Constants (No hardcoded passwords or secret PINs)
 export const DEFAULT_ADMIN_EMAIL = 'martinherickcahuanamendoza@gmail.com';
-export const ADMIN_PASS_KDF_TAG = 'admin_pip_scrypt_v2';
+export const ADMIN_PASS_KDF_TAG = 'admin_pip_v2';
 export const LEGACY_ARCHIVE_YEAR = 2026;
 export const DEFAULT_ACTIVE_YEAR = 2027;
 export const DEFAULT_TRANSICION_DNI_HASTA = '2027-01-15';
@@ -255,10 +261,19 @@ function buildAdminAuthUser(): AuthUser {
   };
 }
 
+/**
+ * Detects static SPA hosts (e.g. Netlify) where Express /api/* routes do not exist
+ * and return 404/405 or an HTML fallback instead of JSON.
+ */
+function isStaticHostApiMissing(resp: Response): boolean {
+  const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+  return resp.status === 404 || resp.status === 405 || !contentType.includes('application/json');
+}
+
 export async function getAdminAuthStatus(): Promise<AdminAuthStatus> {
   try {
     const resp = await fetch('/api/auth/admin-status', { method: 'GET' });
-    if (resp.ok) {
+    if (resp.ok && !isStaticHostApiMissing(resp)) {
       const data = (await resp.json()) as Partial<AdminAuthStatus>;
       if (
         typeof data.configured === 'boolean' &&
@@ -268,7 +283,7 @@ export async function getAdminAuthStatus(): Promise<AdminAuthStatus> {
       }
     }
   } catch {
-    // Fallback check against Firestore config doc
+    // Fallback check against Firestore config doc on static hosting
   }
 
   try {
@@ -288,66 +303,115 @@ export async function getAdminAuthStatus(): Promise<AdminAuthStatus> {
 
 export async function setupInitialAdminPassword(password: string): Promise<AuthResolutionResult> {
   const cleanPass = (password || '').trim();
-  if (cleanPass.length < 6) {
+  if (cleanPass.length < 6 || cleanPass.length > 128) {
     return {
       isAuthorized: false,
-      rejectionReason: 'La clave de Administrador PIP debe tener al menos 6 caracteres.'
+      rejectionReason: 'La clave de Administrador PIP debe tener entre 6 y 128 caracteres.'
     };
   }
 
+  let useStaticFirestoreFallback = false;
   try {
     const resp = await fetch('/api/auth/admin-setup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password: cleanPass })
     });
-    const data = (await resp.json().catch(() => ({}))) as {
-      token?: string;
-      persisted?: boolean;
-      adminPassHash?: string;
-      adminPassSalt?: string;
-      error?: string;
-    };
 
-    if (!resp.ok || !data.token) {
+    if (isStaticHostApiMissing(resp)) {
+      useStaticFirestoreFallback = true;
+    } else {
+      const data = (await resp.json().catch(() => ({}))) as {
+        token?: string;
+        persisted?: boolean;
+        adminPassHash?: string;
+        adminPassSalt?: string;
+        error?: string;
+      };
+
+      if (!resp.ok || !data.token) {
+        return {
+          isAuthorized: false,
+          rejectionReason: data.error || 'No se pudo configurar la clave de Administrador PIP.'
+        };
+      }
+
+      if (!data.persisted && data.adminPassHash && data.adminPassSalt) {
+        try {
+          const snap = await getDoc(doc(db, CONFIG_COLL, SECURITY_DOC_ID));
+          const existing = snap.exists() ? (snap.data() as Partial<SecurityConfig>) : {};
+          await saveSecurityConfigToFirebase({
+            ...DEFAULT_SECURITY_CONFIG,
+            ...existing,
+            id: 'seguridad',
+            adminEmail: existing.adminEmail || DEFAULT_ADMIN_EMAIL,
+            adminPassHash: data.adminPassHash,
+            adminPassSalt: data.adminPassSalt,
+            updatedAt: new Date().toISOString(),
+            updatedBy: ADMIN_PASS_KDF_TAG
+          });
+        } catch (e) {
+          console.warn('Could not mirror admin hash to Firestore:', e);
+        }
+      }
+
+      const authUser = buildAdminAuthUser();
+      setActiveSessionContext(authUser, data.token);
       return {
-        isAuthorized: false,
-        rejectionReason: data.error || 'No se pudo configurar la clave de Administrador PIP.'
+        isAuthorized: true,
+        authUser
       };
     }
-
-    // Ensure PBKDF2 hash & salt are persisted in Firestore if server REST write did not persist
-    if (!data.persisted && data.adminPassHash && data.adminPassSalt) {
-      try {
-        const snap = await getDoc(doc(db, CONFIG_COLL, SECURITY_DOC_ID));
-        const existing = snap.exists() ? (snap.data() as Partial<SecurityConfig>) : {};
-        await saveSecurityConfigToFirebase({
-          ...DEFAULT_SECURITY_CONFIG,
-          ...existing,
-          id: 'seguridad',
-          adminEmail: existing.adminEmail || DEFAULT_ADMIN_EMAIL,
-          adminPassHash: data.adminPassHash,
-          adminPassSalt: data.adminPassSalt,
-          updatedAt: new Date().toISOString(),
-          updatedBy: ADMIN_PASS_KDF_TAG
-        });
-      } catch (e) {
-        console.warn('Could not mirror admin hash to Firestore:', e);
-      }
-    }
-
-    const authUser = buildAdminAuthUser();
-    setActiveSessionContext(authUser, data.token);
-    return {
-      isAuthorized: true,
-      authUser
-    };
   } catch {
-    return {
-      isAuthorized: false,
-      rejectionReason: 'Error de conexión con el servidor al configurar la clave de Administrador.'
-    };
+    useStaticFirestoreFallback = true;
   }
+
+  if (useStaticFirestoreFallback) {
+    try {
+      const snap = await getDoc(doc(db, CONFIG_COLL, SECURITY_DOC_ID));
+      const existing = snap.exists() ? (snap.data() as Partial<SecurityConfig>) : {};
+      if (
+        existing.updatedBy === ADMIN_PASS_KDF_TAG &&
+        existing.adminPassHash &&
+        existing.adminPassSalt
+      ) {
+        return {
+          isAuthorized: false,
+          rejectionReason:
+            'La clave de Administrador PIP ya fue configurada previamente. Ingrese con su clave.'
+        };
+      }
+
+      const derived = await hashSecretPBKDF2(cleanPass);
+      await saveSecurityConfigToFirebase({
+        ...DEFAULT_SECURITY_CONFIG,
+        ...existing,
+        id: 'seguridad',
+        adminEmail: existing.adminEmail || DEFAULT_ADMIN_EMAIL,
+        adminPassHash: derived.hashHex,
+        adminPassSalt: derived.saltHex,
+        updatedAt: new Date().toISOString(),
+        updatedBy: ADMIN_PASS_KDF_TAG
+      });
+
+      const authUser = buildAdminAuthUser();
+      setActiveSessionContext(authUser, null);
+      return {
+        isAuthorized: true,
+        authUser
+      };
+    } catch {
+      return {
+        isAuthorized: false,
+        rejectionReason: 'No se pudo guardar la nueva clave de Administrador PIP en la base de datos.'
+      };
+    }
+  }
+
+  return {
+    isAuthorized: false,
+    rejectionReason: 'Error de conexión al configurar la clave de Administrador.'
+  };
 }
 
 export async function authenticateAdminWithPassword(password: string): Promise<AuthResolutionResult> {
@@ -359,97 +423,210 @@ export async function authenticateAdminWithPassword(password: string): Promise<A
     };
   }
 
+  let useStaticFirestoreFallback = false;
   try {
     const resp = await fetch('/api/auth/admin-login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password: cleanPass })
     });
-    const data = (await resp.json().catch(() => ({}))) as {
-      token?: string;
-      error?: string;
-    };
 
-    if (!resp.ok || !data.token) {
+    if (isStaticHostApiMissing(resp)) {
+      useStaticFirestoreFallback = true;
+    } else {
+      const data = (await resp.json().catch(() => ({}))) as {
+        token?: string;
+        error?: string;
+      };
+
+      if (!resp.ok || !data.token) {
+        return {
+          isAuthorized: false,
+          rejectionReason: data.error || 'Clave de Administrador PIP incorrecta.'
+        };
+      }
+
+      const authUser = buildAdminAuthUser();
+      setActiveSessionContext(authUser, data.token);
       return {
-        isAuthorized: false,
-        rejectionReason: data.error || 'Clave de Administrador PIP incorrecta.'
+        isAuthorized: true,
+        authUser
       };
     }
-
-    const authUser = buildAdminAuthUser();
-    setActiveSessionContext(authUser, data.token);
-    return {
-      isAuthorized: true,
-      authUser
-    };
   } catch {
-    return {
-      isAuthorized: false,
-      rejectionReason: 'No se pudo conectar con el servidor para verificar su clave. Intente nuevamente.'
-    };
+    useStaticFirestoreFallback = true;
   }
+
+  if (useStaticFirestoreFallback) {
+    try {
+      const snap = await getDoc(doc(db, CONFIG_COLL, SECURITY_DOC_ID));
+      if (!snap.exists()) {
+        return {
+          isAuthorized: false,
+          rejectionReason:
+            'Aún no se ha configurado la clave de Administrador PIP. Recargue la página para crearla.'
+        };
+      }
+      const raw = snap.data() as Partial<SecurityConfig>;
+      if (raw.updatedBy !== ADMIN_PASS_KDF_TAG || !raw.adminPassHash || !raw.adminPassSalt) {
+        return {
+          isAuthorized: false,
+          rejectionReason:
+            'Las credenciales fueron restablecidas. Recargue la página para crear su nueva clave de Administrador PIP.'
+        };
+      }
+
+      const isValid = await verifySecretPBKDF2(cleanPass, raw.adminPassHash, raw.adminPassSalt);
+      if (!isValid) {
+        return {
+          isAuthorized: false,
+          rejectionReason: 'Clave de Administrador PIP incorrecta.'
+        };
+      }
+
+      const authUser = buildAdminAuthUser();
+      setActiveSessionContext(authUser, null);
+      return {
+        isAuthorized: true,
+        authUser
+      };
+    } catch {
+      return {
+        isAuthorized: false,
+        rejectionReason: 'No se pudo verificar su clave en la base de datos. Intente nuevamente.'
+      };
+    }
+  }
+
+  return {
+    isAuthorized: false,
+    rejectionReason: 'No se pudo conectar con el servidor para verificar su clave. Intente nuevamente.'
+  };
 }
 
 export async function changeAdminPassword(
   currentPassword: string,
   newPassword: string
 ): Promise<{ ok: boolean; error?: string; adminPassHash?: string; adminPassSalt?: string }> {
+  const cleanCurrent = (currentPassword || '').trim();
+  const cleanNew = (newPassword || '').trim();
+  if (cleanNew.length < 6 || cleanNew.length > 128) {
+    return {
+      ok: false,
+      error: 'La nueva clave debe tener entre 6 y 128 caracteres.'
+    };
+  }
+
+  let useStaticFirestoreFallback = false;
   try {
     const headers = await getAuthBearerHeaders();
     const resp = await fetch('/api/auth/admin-change-password', {
       method: 'POST',
       headers,
       body: JSON.stringify({
-        currentPassword: currentPassword.trim(),
-        newPassword: newPassword.trim()
+        currentPassword: cleanCurrent,
+        newPassword: cleanNew
       })
     });
-    const data = (await resp.json().catch(() => ({}))) as {
-      ok?: boolean;
-      persisted?: boolean;
-      adminPassHash?: string;
-      adminPassSalt?: string;
-      error?: string;
-    };
 
-    if (!resp.ok || !data.ok) {
+    if (isStaticHostApiMissing(resp)) {
+      useStaticFirestoreFallback = true;
+    } else {
+      const data = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        persisted?: boolean;
+        adminPassHash?: string;
+        adminPassSalt?: string;
+        error?: string;
+      };
+
+      if (!resp.ok || !data.ok) {
+        return {
+          ok: false,
+          error: data.error || 'No se pudo actualizar la clave de Administrador PIP.'
+        };
+      }
+
+      if (!data.persisted && data.adminPassHash && data.adminPassSalt) {
+        try {
+          const snap = await getDoc(doc(db, CONFIG_COLL, SECURITY_DOC_ID));
+          const existing = snap.exists() ? (snap.data() as Partial<SecurityConfig>) : {};
+          await saveSecurityConfigToFirebase({
+            ...DEFAULT_SECURITY_CONFIG,
+            ...existing,
+            id: 'seguridad',
+            adminEmail: existing.adminEmail || DEFAULT_ADMIN_EMAIL,
+            adminPassHash: data.adminPassHash,
+            adminPassSalt: data.adminPassSalt,
+            updatedAt: new Date().toISOString(),
+            updatedBy: ADMIN_PASS_KDF_TAG
+          });
+        } catch (e) {
+          console.warn('Could not mirror rotated admin hash to Firestore:', e);
+        }
+      }
+
       return {
-        ok: false,
-        error: data.error || 'No se pudo actualizar la clave de Administrador PIP.'
+        ok: true,
+        adminPassHash: data.adminPassHash,
+        adminPassSalt: data.adminPassSalt
       };
     }
-
-    if (!data.persisted && data.adminPassHash && data.adminPassSalt) {
-      try {
-        const snap = await getDoc(doc(db, CONFIG_COLL, SECURITY_DOC_ID));
-        const existing = snap.exists() ? (snap.data() as Partial<SecurityConfig>) : {};
-        await saveSecurityConfigToFirebase({
-          ...DEFAULT_SECURITY_CONFIG,
-          ...existing,
-          id: 'seguridad',
-          adminEmail: existing.adminEmail || DEFAULT_ADMIN_EMAIL,
-          adminPassHash: data.adminPassHash,
-          adminPassSalt: data.adminPassSalt,
-          updatedAt: new Date().toISOString(),
-          updatedBy: ADMIN_PASS_KDF_TAG
-        });
-      } catch (e) {
-        console.warn('Could not mirror rotated admin hash to Firestore:', e);
-      }
-    }
-
-    return {
-      ok: true,
-      adminPassHash: data.adminPassHash,
-      adminPassSalt: data.adminPassSalt
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Error de red al cambiar la clave.'
-    };
+  } catch {
+    useStaticFirestoreFallback = true;
   }
+
+  if (useStaticFirestoreFallback) {
+    try {
+      const snap = await getDoc(doc(db, CONFIG_COLL, SECURITY_DOC_ID));
+      const existing = snap.exists() ? (snap.data() as Partial<SecurityConfig>) : {};
+      if (
+        existing.updatedBy === ADMIN_PASS_KDF_TAG &&
+        existing.adminPassHash &&
+        existing.adminPassSalt
+      ) {
+        const matches = await verifySecretPBKDF2(
+          cleanCurrent,
+          existing.adminPassHash,
+          existing.adminPassSalt
+        );
+        if (!matches) {
+          return {
+            ok: false,
+            error: 'La clave actual de Administrador PIP es incorrecta.'
+          };
+        }
+      }
+
+      const derived = await hashSecretPBKDF2(cleanNew);
+      await saveSecurityConfigToFirebase({
+        ...DEFAULT_SECURITY_CONFIG,
+        ...existing,
+        id: 'seguridad',
+        adminEmail: existing.adminEmail || DEFAULT_ADMIN_EMAIL,
+        adminPassHash: derived.hashHex,
+        adminPassSalt: derived.saltHex,
+        updatedAt: new Date().toISOString(),
+        updatedBy: ADMIN_PASS_KDF_TAG
+      });
+
+      return {
+        ok: true,
+        adminPassHash: derived.hashHex,
+        adminPassSalt: derived.saltHex
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'No se pudo actualizar la clave en Firestore.'
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    error: 'No se pudo actualizar la clave de Administrador PIP.'
+  };
 }
 
 export async function resetAdminPasswordWithOwnerVerification(
@@ -464,12 +641,14 @@ export async function resetAdminPasswordWithOwnerVerification(
   }
 
   let idToken = '';
+  let signedInUser: FirebaseUser | null = null;
   try {
     googleProvider.setCustomParameters({
       prompt: 'select_account',
       login_hint: DEFAULT_ADMIN_EMAIL
     });
     const result = await signInWithPopup(auth, googleProvider);
+    signedInUser = result.user;
     idToken = await result.user.getIdToken(true);
   } catch (err: unknown) {
     const code =
@@ -489,6 +668,13 @@ export async function resetAdminPasswordWithOwnerVerification(
           'El navegador bloqueó la ventana de verificación. Permita ventanas emergentes o defina el secreto ADMIN_PASSCODE en Settings → Secrets.'
       };
     }
+    if (code === 'auth/unauthorized-domain') {
+      return {
+        isAuthorized: false,
+        rejectionReason:
+          'Este dominio externo aún no está autorizado en Firebase Authentication (Authorized domains). Agregue el dominio en Firebase Console para usar la verificación con Google.'
+      };
+    }
     return {
       isAuthorized: false,
       rejectionReason:
@@ -496,6 +682,7 @@ export async function resetAdminPasswordWithOwnerVerification(
     };
   }
 
+  let useStaticFirestoreFallback = false;
   try {
     const resp = await fetch('/api/auth/admin-reset', {
       method: 'POST',
@@ -506,57 +693,108 @@ export async function resetAdminPasswordWithOwnerVerification(
       body: JSON.stringify({ newPassword: cleanPass })
     });
 
-    const data = (await resp.json().catch(() => ({}))) as {
-      token?: string;
-      persisted?: boolean;
-      adminPassHash?: string;
-      adminPassSalt?: string;
-      error?: string;
-    };
+    if (isStaticHostApiMissing(resp)) {
+      useStaticFirestoreFallback = true;
+    } else {
+      const data = (await resp.json().catch(() => ({}))) as {
+        token?: string;
+        persisted?: boolean;
+        adminPassHash?: string;
+        adminPassSalt?: string;
+        error?: string;
+      };
 
-    if (!resp.ok || !data.token) {
+      if (!resp.ok || !data.token) {
+        await fbSignOut(auth).catch(() => undefined);
+        return {
+          isAuthorized: false,
+          rejectionReason:
+            data.error || 'No se pudo restablecer la clave de Administrador PIP.'
+        };
+      }
+
+      if (!data.persisted && data.adminPassHash && data.adminPassSalt) {
+        try {
+          const snap = await getDoc(doc(db, CONFIG_COLL, SECURITY_DOC_ID));
+          const existing = snap.exists() ? (snap.data() as Partial<SecurityConfig>) : {};
+          await saveSecurityConfigToFirebase({
+            ...DEFAULT_SECURITY_CONFIG,
+            ...existing,
+            id: 'seguridad',
+            adminEmail: existing.adminEmail || DEFAULT_ADMIN_EMAIL,
+            adminPassHash: data.adminPassHash,
+            adminPassSalt: data.adminPassSalt,
+            updatedAt: new Date().toISOString(),
+            updatedBy: ADMIN_PASS_KDF_TAG
+          });
+        } catch (e) {
+          console.warn('Could not mirror reset admin hash to Firestore:', e);
+        }
+      }
+
+      await fbSignOut(auth).catch(() => undefined);
+
+      const authUser = buildAdminAuthUser();
+      setActiveSessionContext(authUser, data.token);
+      return {
+        isAuthorized: true,
+        authUser
+      };
+    }
+  } catch {
+    useStaticFirestoreFallback = true;
+  }
+
+  if (useStaticFirestoreFallback) {
+    try {
+      const snap = await getDoc(doc(db, CONFIG_COLL, SECURITY_DOC_ID));
+      const existing = snap.exists() ? (snap.data() as Partial<SecurityConfig>) : {};
+      const allowedOwnerEmail = normalizeEmailKey(existing.adminEmail || DEFAULT_ADMIN_EMAIL);
+      const signedInEmail = normalizeEmailKey(signedInUser?.email || '');
+
+      if (!signedInUser?.emailVerified || signedInEmail !== allowedOwnerEmail) {
+        await fbSignOut(auth).catch(() => undefined);
+        return {
+          isAuthorized: false,
+          rejectionReason:
+            'La cuenta seleccionada no corresponde al propietario Administrador PIP autorizado para restablecer la clave.'
+        };
+      }
+
+      const derived = await hashSecretPBKDF2(cleanPass);
+      await saveSecurityConfigToFirebase({
+        ...DEFAULT_SECURITY_CONFIG,
+        ...existing,
+        id: 'seguridad',
+        adminEmail: existing.adminEmail || DEFAULT_ADMIN_EMAIL,
+        adminPassHash: derived.hashHex,
+        adminPassSalt: derived.saltHex,
+        updatedAt: new Date().toISOString(),
+        updatedBy: ADMIN_PASS_KDF_TAG
+      });
+
+      await fbSignOut(auth).catch(() => undefined);
+
+      const authUser = buildAdminAuthUser();
+      setActiveSessionContext(authUser, null);
+      return {
+        isAuthorized: true,
+        authUser
+      };
+    } catch {
       await fbSignOut(auth).catch(() => undefined);
       return {
         isAuthorized: false,
-        rejectionReason:
-          data.error || 'No se pudo restablecer la clave de Administrador PIP.'
+        rejectionReason: 'No se pudo guardar la nueva clave de Administrador PIP.'
       };
     }
-
-    if (!data.persisted && data.adminPassHash && data.adminPassSalt) {
-      try {
-        const snap = await getDoc(doc(db, CONFIG_COLL, SECURITY_DOC_ID));
-        const existing = snap.exists() ? (snap.data() as Partial<SecurityConfig>) : {};
-        await saveSecurityConfigToFirebase({
-          ...DEFAULT_SECURITY_CONFIG,
-          ...existing,
-          id: 'seguridad',
-          adminEmail: existing.adminEmail || DEFAULT_ADMIN_EMAIL,
-          adminPassHash: data.adminPassHash,
-          adminPassSalt: data.adminPassSalt,
-          updatedAt: new Date().toISOString(),
-          updatedBy: ADMIN_PASS_KDF_TAG
-        });
-      } catch (e) {
-        console.warn('Could not mirror reset admin hash to Firestore:', e);
-      }
-    }
-
-    await fbSignOut(auth).catch(() => undefined);
-
-    const authUser = buildAdminAuthUser();
-    setActiveSessionContext(authUser, data.token);
-    return {
-      isAuthorized: true,
-      authUser
-    };
-  } catch {
-    await fbSignOut(auth).catch(() => undefined);
-    return {
-      isAuthorized: false,
-      rejectionReason: 'Error de conexión con el servidor al restablecer la clave de Administrador PIP.'
-    };
   }
+
+  await fbSignOut(auth).catch(() => undefined);
+  return {
+    isAuthorized: false,
+    rejectionReason: 'Error de conexión al restablecer la clave de Administrador PIP.'
+  };
 }
 
 // =========================================================================

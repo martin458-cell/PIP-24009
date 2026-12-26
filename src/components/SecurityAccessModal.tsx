@@ -417,7 +417,7 @@ export default function SecurityAccessModal({
         eventType: "SECURITY_CONFIG_UPDATED",
         actorRole: currentUser?.role || "admin",
         targetPath: "configuracion_sistema/seguridad",
-        details: "Clave de acceso del Administrador PIP actualizada con cifrado scrypt.",
+        details: "Clave de acceso del Administrador PIP actualizada con cifrado PBKDF2-SHA256.",
         anioGestion: selectedYear
       });
 

@@ -51,10 +51,11 @@ app.use((_req, res, next) => {
 app.use(express.json({ limit: "512kb" }));
 
 // =========================================================================
-// Server-Side HMAC-SHA256 Session Tokens + scrypt Admin Passcode Auth
+// Server-Side HMAC-SHA256 Session Tokens + PBKDF2-SHA256 (v2) Admin Auth
 // - Zero hardcoded passwords
 // - Optional process.env.ADMIN_PASSCODE always takes precedence when set
-// - First-run claim atomically derives salted scrypt hash & locks setup
+// - First-run claim atomically derives salted PBKDF2-SHA256 hash & locks setup
+// - Compatible with Web Crypto PBKDF2-SHA256 for static Netlify deployments
 // =========================================================================
 const SESSION_SIGNING_KEY =
   process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
@@ -62,9 +63,9 @@ const SESSION_SIGNING_KEY =
     : crypto.randomBytes(32).toString("hex");
 
 const SESSION_TTL_SECONDS = 8 * 60 * 60; // 8 hours
-const SCRYPT_KEYLEN = 32;
-const SCRYPT_OPTIONS = { N: 16384, r: 8, p: 1 };
-const ADMIN_PASS_KDF_TAG = "admin_pip_scrypt_v2";
+const PBKDF2_ITERATIONS = 120_000;
+const PBKDF2_KEYLEN = 32;
+const ADMIN_PASS_KDF_TAG = "admin_pip_v2";
 const DEFAULT_ADMIN_EMAIL_META = "martinherickcahuanamendoza@gmail.com";
 
 interface AdminStoredCreds {
@@ -83,7 +84,7 @@ function constantTimeEqualSecret(a: string, b: string): boolean {
 function deriveAdminPassHashHex(password: string, saltHex: string): string {
   const saltBuf = Buffer.from(saltHex, "hex");
   return crypto
-    .scryptSync(password.trim(), saltBuf, SCRYPT_KEYLEN, SCRYPT_OPTIONS)
+    .pbkdf2Sync(password.trim(), saltBuf, PBKDF2_ITERATIONS, PBKDF2_KEYLEN, "sha256")
     .toString("hex");
 }
 
