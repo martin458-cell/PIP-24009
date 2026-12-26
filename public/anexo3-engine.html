@@ -415,7 +415,14 @@
 
         <!-- III. ESTUDIANTE -->
         <section data-sec="III" class="bg-white rounded-2xl p-5 md:p-6 border border-slate-200 shadow-sm">
-          <h3 class="text-sm font-bold text-slate-900 uppercase tracking-wide border-b border-slate-100 pb-3 mb-4">III. Estudiante</h3>
+          <h3 class="text-sm font-bold text-slate-900 uppercase tracking-wide border-b border-slate-100 pb-3 mb-2">III. Estudiante</h3>
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+            <p class="text-xs text-slate-500">Fortalezas, necesidades y relación con sus pares (puede autocompletarse o rehacerse según las notas importadas)</p>
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <button type="button" data-auto-notas-btn onclick="autocompletarSegunNotas('III')" class="px-3 py-1.5 text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-lg flex items-center gap-1.5 transition" title="Autocompleta o rehace solo la Sección III según las calificaciones importadas"><i data-icon="wand-sparkles" class="w-3.5 h-3.5"></i> Autocompletar / Rehacer Sec. III</button>
+              <button type="button" data-auto-notas-btn onclick="autocompletarSegunNotas('III_IV')" class="px-3 py-1.5 text-xs font-semibold text-indigo-900 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-lg flex items-center gap-1.5 transition" title="Autocompleta o rehace las Secciones III y IV según las calificaciones de la Tarjeta de Información"><i data-icon="wand-sparkles" class="w-3.5 h-3.5"></i> Autocompletar / Rehacer III y IV</button>
+            </div>
+          </div>
           <div class="space-y-4">
             <div>
               <label for="f_fortalezas" class="block text-xs font-semibold text-slate-700 mb-1.5">Fortalezas, cualidades o intereses destacados durante el año escolar</label>
@@ -437,7 +444,10 @@
           <h3 class="text-sm font-bold text-slate-900 uppercase tracking-wide border-b border-slate-100 pb-3 mb-2">IV. Estudiante y aprendizaje</h3>
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
             <p class="text-xs text-slate-500">Avance del estudiante en sus aprendizajes <span id="ciclo-badge" class="ml-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-semibold"></span></p>
-            <button type="button" onclick="generateAllAreaDescs()" class="self-start px-3 py-1.5 text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-lg flex items-center gap-1.5"><i data-icon="wand-sparkles" class="w-3.5 h-3.5"></i> Generar descripciones vacías según la nota</button>
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <button type="button" data-auto-notas-btn onclick="autocompletarSegunNotas('IV')" class="px-3 py-1.5 text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-lg flex items-center gap-1.5 transition" title="Autocompleta o rehace todas las descripciones y comprensión lectora de la Sección IV con la estructura manual según la nota"><i data-icon="wand-sparkles" class="w-3.5 h-3.5"></i> Autocompletar / Rehacer Sec. IV</button>
+              <button type="button" data-auto-notas-btn onclick="autocompletarSegunNotas('III_IV')" class="px-3 py-1.5 text-xs font-semibold text-indigo-900 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-lg flex items-center gap-1.5 transition" title="Autocompleta o rehace las Secciones III y IV según las calificaciones importadas"><i data-icon="wand-sparkles" class="w-3.5 h-3.5"></i> Autocompletar / Rehacer III y IV</button>
+            </div>
           </div>
           <div class="overflow-x-auto">
             <table class="w-full text-xs text-left border border-slate-200">
@@ -2546,8 +2556,17 @@ function showToast(msg, type = 'info') {
   document.getElementById('toast-container').appendChild(t);
   setTimeout(() => { t.style.opacity = '0'; setTimeout(() => t.remove(), 300); }, type === 'error' ? 5000 : 3000);
 }
+let pendingConfirmAction = null;
 function openModal(id) { const m = document.getElementById(id); m.classList.remove('hidden'); m.classList.add('flex'); }
-function closeModal(id) { const m = document.getElementById(id); m.classList.add('hidden'); m.classList.remove('flex'); if (id === 'confirm-modal') pendingDeleteId = null; }
+function closeModal(id) {
+  const m = document.getElementById(id);
+  m.classList.add('hidden');
+  m.classList.remove('flex');
+  if (id === 'confirm-modal') {
+    pendingDeleteId = null;
+    pendingConfirmAction = null;
+  }
+}
 function toggleSidebar(open) {
   document.getElementById('sidebar').classList.toggle('-translate-x-full', !open);
   document.getElementById('sidebar-overlay').classList.toggle('hidden', !open);
@@ -2899,14 +2918,42 @@ function createNewStudent() {
   if (window.innerWidth < 768) toggleSidebar(false);
   document.getElementById('f_nombres').focus();
 }
+function openConfirmDialog({ title, message, okLabel, okClass, onConfirm }) {
+  pendingDeleteId = null;
+  pendingConfirmAction = typeof onConfirm === 'function' ? onConfirm : null;
+  const titleEl = document.getElementById('confirm-title');
+  const msgEl = document.getElementById('confirm-message');
+  const okBtn = document.getElementById('confirm-ok');
+  if (titleEl) titleEl.textContent = title || 'Confirmar acción';
+  if (msgEl) msgEl.textContent = message || '¿Estás seguro de continuar?';
+  if (okBtn) {
+    okBtn.textContent = okLabel || 'Confirmar';
+    okBtn.className = okClass || 'px-4 py-2 text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl transition';
+  }
+  openModal('confirm-modal');
+}
 function askDeleteStudent(id) {
   const est = students.find(s => s.id === id);
   if (!est) return;
+  pendingConfirmAction = null;
   pendingDeleteId = id;
+  const titleEl = document.getElementById('confirm-title');
+  const okBtn = document.getElementById('confirm-ok');
+  if (titleEl) titleEl.textContent = 'Confirmar acción';
+  if (okBtn) {
+    okBtn.textContent = 'Eliminar';
+    okBtn.className = 'px-4 py-2 text-sm font-medium text-white bg-rose-600 hover:bg-rose-700 rounded-xl transition';
+  }
   document.getElementById('confirm-message').textContent = `¿Eliminar la ficha de "${(est.nombres || '').trim() || 'Sin nombre'}"? Esta acción no se puede deshacer (salvo que tengas un respaldo).`;
   openModal('confirm-modal');
 }
 function confirmDelete() {
+  if (typeof pendingConfirmAction === 'function') {
+    const fn = pendingConfirmAction;
+    closeModal('confirm-modal');
+    fn();
+    return;
+  }
   const id = pendingDeleteId;
   closeModal('confirm-modal');
   if (!id) return;
@@ -4257,6 +4304,7 @@ document.getElementById('ficha-form').addEventListener('change', e => {
 });
 function generateAllAreaDescs() {
   const s = currentStudent(); if (!s) return;
+  if (window.__anexo3ReadOnly) { showToast('Año histórico en modo solo lectura: no se pueden modificar las fichas.', 'warning'); return; }
   const ciclo = currentCiclo();
   if (!ciclo) { showToast('Indica el grado en Datos generales (p. ej. 4 años de Inicial, 3.° de Primaria) o elige el ciclo en el Asistente', 'warning'); return; }
   let n = 0, vig = 0;
@@ -4281,6 +4329,500 @@ function generateAllAreaDescs() {
   saveToStorage();
   if (vig) showToast(`${vig} área(s) con nota vigesimal: redacta su descripción eligiendo el nivel de cada competencia en el Asistente.`, 'info');
   showToast(n ? `Se redactaron ${n} borradores (quedan en amarillo). Ajústalos con lo que observaste de tu estudiante.` : 'No hay áreas con nota y descripción vacía', n ? 'success' : 'info');
+}
+
+/* =========================================================
+   AUTOCOMPLETADO Y REELABORACIÓN DE SECCIONES III Y IV SEGÚN NOTAS IMPORTADAS
+   Replica exactamente la estructura manual del Anexo N.° 3:
+   - Sección III: fortalezas, debilidades y relación con pares (bancos manuales GUIDE_FIELDS + LEVEL_BANK)
+   - Sección IV: redactor manual en 3 partes por cada área calificada + nivel y descripción de comprensión lectora
+   Nunca modifica las secciones I, II, V, VI, VII, VIII ni las calificaciones importadas.
+   ========================================================= */
+function collectGradedAreas(s) {
+  return visibleAreas(s).map(a => {
+    const d = (s.areas && s.areas[a.id]) || {};
+    const compsLit = (Array.isArray(d.comps) ? d.comps : []).map(nivelLiteral);
+    const validComps = compsLit.filter(Boolean);
+    const notaLit = nivelLiteral(d.nota) || (validComps.length ? summarizeNotas(validComps) : '');
+    if (!notaLit) return null;
+    const avgComp = validComps.length
+      ? validComps.reduce((sum, n) => sum + NOTA_RANK[n], 0) / validComps.length
+      : NOTA_RANK[notaLit];
+    return {
+      id: a.id,
+      label: areaLabel(a, s),
+      rawNota: d.nota || notaLit,
+      nota: notaLit,
+      rank: NOTA_RANK[notaLit],
+      avgComp,
+      comps: compsLit
+    };
+  }).filter(Boolean);
+}
+
+function buildLectoraFromGrades(s, graded) {
+  const niv = nivelDe(s);
+  const gk = gradoKey(s);
+  const comId = niv === 'inicial' ? 'comunicacion_ini' : 'comunicacion';
+  const comInfo = graded.find(g => g.id === comId)
+    || graded.find(g => g.id === (niv === 'inicial' ? 'castellano_ini' : 'castellano'))
+    || graded[0];
+  if (!comInfo) return null;
+
+  // En Comunicación, la competencia índice 1 corresponde a "Lee diversos tipos de textos escritos"
+  const lecturaNota = (comInfo.id === comId && comInfo.comps[1]) ? comInfo.comps[1] : comInfo.nota;
+  const niveles = LECTORA[niv].niveles;
+  let lectora_nivel = '';
+  let lectora_desc = '';
+
+  if (niv === 'inicial') {
+    if (lecturaNota === 'AD' || lecturaNota === 'A') {
+      lectora_nivel = niveles[0];
+      lectora_desc = 'Se expresa con oraciones claras y comenta imágenes y cuentos con autonomía.';
+    } else if (lecturaNota === 'B') {
+      lectora_nivel = niveles[1];
+      lectora_desc = 'Se expresa con frases cortas y necesita apoyo para ampliar sus ideas al comentar cuentos.';
+    } else {
+      lectora_nivel = niveles[2];
+      lectora_desc = 'Escucha cuentos con atención, pero participa poco al comentarlos; requiere acompañamiento cercano.';
+    }
+  } else {
+    const idxMap = { AD: 0, A: 1, B: 2, C: 3 };
+    lectora_nivel = niveles[idxMap[lecturaNota] ?? 1];
+    const isP12 = gk === 'P1' || gk === 'P2';
+    const isP34 = gk === 'P3' || gk === 'P4';
+    if (isP12) {
+      lectora_desc = {
+        AD: 'Comprende textos cortos, ubica datos y opina sobre lo que lee.',
+        A: 'Comprende textos cortos, ubica datos y comenta lo que lee; sigue afianzando la inferencia.',
+        B: 'Lee textos cortos y necesita apoyo para responder preguntas de inferencia.',
+        C: 'Está en proceso de lectura; requiere acompañamiento constante.'
+      }[lecturaNota];
+    } else if (isP34) {
+      lectora_desc = {
+        AD: 'Comprende textos, infiere y opina sobre lo que lee.',
+        A: 'Comprende textos, ubica datos e infiere ideas principales; puede seguir fortaleciendo su opinión crítica.',
+        B: 'Ubica información y necesita apoyo para inferir.',
+        C: 'Lee con dificultad y requiere acompañamiento constante.'
+      }[lecturaNota];
+    } else {
+      lectora_desc = {
+        AD: 'Comprende textos, infiere y opina con argumentos sobre lo que lee.',
+        A: 'Comprende textos e infiere la intención del autor; puede seguir fortaleciendo su argumentación crítica.',
+        B: 'Ubica información y necesita apoyo para inferir y opinar.',
+        C: 'Lee con dificultad y requiere acompañamiento constante.'
+      }[lecturaNota];
+    }
+  }
+  return { lectora_nivel, lectora_desc };
+}
+
+function buildSectionIIIFromGrades(s, graded) {
+  const niv = nivelDe(s);
+  const gk = gradoKey(s);
+  const seed = hashStr((s.id || '') + '|' + (s.nombres || ''));
+  const pick = (arr, shift = 0) => arr[(seed >> shift) % arr.length];
+  const avgAll = graded.reduce((acc, g) => acc + g.rank, 0) / graded.length;
+  const isP12 = gk === 'P1' || gk === 'P2';
+  const isP34 = gk === 'P3' || gk === 'P4';
+  const isP56 = gk === 'P5' || gk === 'P6';
+
+  // --- 1) FORTALEZAS, CUALIDADES O INTERESES ---
+  const fortParts = [];
+  if (niv === 'inicial') {
+    fortParts.push(avgAll >= 2
+      ? pick(['Participa con alegría en el juego y en las actividades del aula.', 'Muestra autonomía en sus actividades cotidianas y disfruta aprender con sus pares.'])
+      : 'Es cariñoso(a) y muestra disposición cuando participa en juegos y actividades guiadas.');
+  } else if (niv === 'secundaria') {
+    fortParts.push(avgAll >= 2.2
+      ? pick(['Es responsable con sus tareas y trabajos grupales.', 'Participa activamente y argumenta sus ideas con respeto.'])
+      : 'Muestra respeto hacia sus compañeros y disposición para mejorar con acompañamiento.');
+  } else {
+    if (avgAll >= 2.3) {
+      fortParts.push(pick([
+        'Es responsable y cumple con sus actividades a tiempo.',
+        'Muestra perseverancia: no se rinde ante tareas difíciles y cumple con sus actividades.',
+        'Es organizado(a) con sus materiales y responsable en el desarrollo de sus tareas.'
+      ]));
+    } else if (avgAll >= 1.6) {
+      fortParts.push(pick([
+        'Participa con entusiasmo y comparte sus ideas en clase.',
+        'Es respetuoso(a), amable y solidario(a) con sus compañeros.',
+        'Respeta las normas, cuida sus materiales y muestra buena disposición en clase.'
+      ]));
+    } else {
+      fortParts.push(pick([
+        'Es respetuoso(a), amable y solidario(a) con sus compañeros.',
+        'Muestra entusiasmo y buena disposición cuando trabaja con apoyo cercano y actividades prácticas.'
+      ]));
+    }
+  }
+
+  const strengthPhraseFor = g => {
+    const isAD = g.nota === 'AD';
+    switch (g.id) {
+      case 'matematica':
+        if (niv === 'secundaria') return 'Resuelve problemas matemáticos con razonamiento lógico.';
+        if (isP12) return isAD ? 'Destaca al resolver con facilidad sumas, restas y problemas sencillos.' : 'Resuelve con facilidad sumas, restas y problemas sencillos.';
+        if (isP34) return isAD ? 'Destaca en el cálculo mental y resuelve problemas de multiplicación y división con seguridad.' : 'Resuelve problemas de multiplicación y división con seguridad.';
+        if (isP56) return isAD ? 'Destaca en el cálculo mental y resuelve problemas con fracciones, decimales y proporciones.' : 'Resuelve problemas con fracciones, decimales y proporciones.';
+        return 'Destaca en el cálculo mental y en la resolución de problemas.';
+      case 'matematica_ini':
+        return 'Agrupa, ordena y cuenta objetos cotidianos con entusiasmo durante el juego.';
+      case 'comunicacion':
+        if (niv === 'secundaria') return 'Lee con comprensión y produce textos con coherencia.';
+        if (isP12) return 'Muestra interés por los cuentos y por aprender a leer y escribir.';
+        if (isP34) return isAD ? 'Lee con fluidez, comprende lo que lee y comenta los textos con sus propias palabras.' : 'Comprende lo que lee y comenta los textos con sus propias palabras.';
+        if (isP56) return isAD ? 'Lee con fluidez, analiza textos y expresa opiniones con argumentos.' : 'Analiza textos y expresa opiniones con argumentos.';
+        return 'Lee con fluidez y se expresa oralmente con claridad y seguridad frente al grupo.';
+      case 'comunicacion_ini':
+        return 'Se expresa con confianza, disfruta de los cuentos y comparte lo que piensa y siente.';
+      case 'ciencia_tecnologia':
+      case 'ciencia_ini':
+        return 'Muestra curiosidad, hace preguntas sobre los animales y la naturaleza, y participa con interés en las indagaciones.';
+      case 'arte':
+        return pick(['Muestra creatividad y disfruta de las actividades artísticas.', 'Tiene facilidad para el dibujo, la pintura y las manualidades.'], 2);
+      case 'educacion_fisica':
+      case 'psicomotriz':
+        return niv === 'inicial'
+          ? 'Tiene buena coordinación al correr, saltar y jugar.'
+          : pick(['Destaca en actividades físicas y deportivas.', 'Muestra buena coordinación y habilidades en actividades deportivas.'], 2);
+      case 'personal_social':
+      case 'personal_social_ini':
+      case 'dpcc':
+      case 'ccss':
+        return pick(['Trabaja bien en equipo, respeta acuerdos y propone ideas.', 'Es solidario(a), colabora con sus compañeros y valora la buena convivencia.'], 2);
+      case 'religion_sec':
+        return 'Practica valores de respeto, empatía y solidaridad en su convivencia diaria.';
+      case 'castellano':
+      case 'castellano_ini':
+        return 'Usa el castellano con creciente seguridad para comunicarse con sus compañeros.';
+      case 'otras':
+      case 'otras_sec':
+      case 'otras_ini':
+        return 'Muestra interés por la tecnología y organiza sus tareas escolares con creciente autonomía.';
+      case 'ept':
+        return 'Propone ideas creativas y demuestra iniciativa en proyectos prácticos.';
+      case 'ingles':
+        return 'Muestra buena disposición e interés para comunicarse con expresiones básicas en inglés.';
+      default:
+        return `Muestra buen desempeño e interés en el área de ${g.label}.`;
+    }
+  };
+
+  const strongSorted = [...graded].sort((a, b) => (b.rank - a.rank) || (b.avgComp - a.avgComp));
+  const topStrong = strongSorted.filter(g => g.rank >= 2).slice(0, 2);
+  if (topStrong.length) {
+    topStrong.forEach(g => fortParts.push(strengthPhraseFor(g)));
+  } else if (strongSorted[0]) {
+    fortParts.push(`Muestra mayor interés y avances progresivos en ${strongSorted[0].label} cuando recibe orientación paso a paso.`);
+  }
+  const lengua = lenguaDe(s);
+  if (INST.eib && lengua) {
+    const com = graded.find(g => g.id === 'comunicacion' || g.id === 'comunicacion_ini');
+    if (com && com.rank >= 2 && fortParts.length < 3) {
+      fortParts.push(`Se expresa con confianza y valora su lengua materna (${lengua}) y los saberes de su comunidad.`);
+    }
+  }
+  const fortalezas = fortParts.slice(0, 3).join(' ');
+
+  // --- 2) DEBILIDADES, LIMITACIONES O NECESIDADES ---
+  const debParts = [];
+  const weaknessPhraseFor = g => {
+    switch (g.id) {
+      case 'comunicacion': {
+        const oralLow = g.comps[0] && NOTA_RANK[g.comps[0]] <= 1;
+        const leeLow = g.comps[1] && NOTA_RANK[g.comps[1]] <= 1;
+        const escLow = g.comps[2] && NOTA_RANK[g.comps[2]] <= 1;
+        if (niv === 'secundaria') return 'Requiere reforzar la comprensión de textos y la organización de sus producciones escritas.';
+        if (isP12) return 'Está en proceso de consolidar la lectura y la escritura.';
+        if (isP34) {
+          if (leeLow) return 'Requiere apoyo en comprensión lectora, sobre todo para hacer inferencias en textos más extensos.';
+          if (escLow) return 'Le cuesta redactar textos con orden y ortografía.';
+          if (oralLow) return 'Necesita ganar confianza para expresarse oralmente frente al grupo.';
+          return 'Requiere reforzar la comprensión de textos más extensos.';
+        }
+        if (isP56) {
+          if (escLow && !leeLow) return 'Le cuesta planificar y revisar sus textos escritos.';
+          if (oralLow && !leeLow) return 'Necesita ganar confianza para exponer y argumentar frente al grupo.';
+          return 'Requiere reforzar la comprensión crítica de textos y la redacción ordenada.';
+        }
+        return 'Requiere apoyo en comprensión lectora, sobre todo para hacer inferencias.';
+      }
+      case 'comunicacion_ini':
+        return 'Requiere acompañamiento para expresar sus ideas con claridad y ampliar su vocabulario.';
+      case 'matematica':
+        if (niv === 'secundaria') return 'Presenta dificultades en el razonamiento matemático y requiere práctica guiada.';
+        if (isP12) return 'Le cuesta resolver problemas de suma y resta sin material concreto.';
+        if (isP34) return g.nota === 'C'
+          ? 'Presenta dificultad en la resolución de problemas con dos o más operaciones y en el cálculo mental.'
+          : 'Necesita reforzar las tablas de multiplicar, el cálculo mental y la resolución de problemas.';
+        if (isP56) return 'Necesita reforzar fracciones, decimales y la resolución de problemas de varias etapas.';
+        return 'Presenta dificultad en la resolución de problemas con dos o más operaciones.';
+      case 'matematica_ini':
+        return 'Requiere acompañamiento con material concreto para contar, agrupar y comparar cantidades.';
+      case 'castellano':
+      case 'castellano_ini':
+        return 'Está desarrollando la comprensión y la expresión oral en castellano como segunda lengua.';
+      case 'ciencia_tecnologia':
+      case 'ciencia_ini':
+        return 'Necesita acompañamiento para organizar sus observaciones y explicar sus conclusiones en Ciencia y Tecnología.';
+      case 'personal_social':
+      case 'personal_social_ini':
+      case 'dpcc':
+      case 'ccss':
+        return 'Requiere acompañamiento para manejar sus emociones ante la frustración y fortalecer su participación en clase.';
+      case 'arte':
+        return 'Necesita mayor seguridad y acompañamiento para expresar sus ideas en las actividades artísticas.';
+      case 'educacion_fisica':
+      case 'psicomotriz':
+        return niv === 'inicial'
+          ? 'Necesita fortalecer su coordinación motriz en actividades de movimiento y juego.'
+          : 'Requiere seguir fortaleciendo su coordinación motriz y hábitos de actividad física.';
+      case 'religion_sec':
+        return 'Necesita reforzar la reflexión y la práctica constante de acuerdos de convivencia y valores.';
+      case 'otras':
+      case 'otras_sec':
+      case 'otras_ini':
+        return 'Le cuesta organizar su tiempo y sus materiales; necesita orientación para revisar sus propios avances.';
+      default:
+        return `Requiere mayor acompañamiento y práctica guiada en ${g.label}.`;
+    }
+  };
+
+  // Priorizar áreas en C, luego B, y finalmente competencias individuales en B/C dentro de áreas en A
+  const lowAreas = [...graded]
+    .filter(g => g.rank <= 1)
+    .sort((a, b) => (a.rank - b.rank) || (a.avgComp - b.avgComp));
+  const partialWeak = [...graded]
+    .filter(g => g.rank >= 2 && g.comps.some(c => c && NOTA_RANK[c] <= 1))
+    .sort((a, b) => a.avgComp - b.avgComp);
+
+  const weakTargets = [...lowAreas, ...partialWeak];
+  const usedDeb = new Set();
+  for (const g of weakTargets) {
+    if (debParts.length >= 2) break;
+    const phrase = weaknessPhraseFor(g);
+    if (!usedDeb.has(phrase)) {
+      usedDeb.add(phrase);
+      debParts.push(phrase);
+    }
+  }
+
+  if (lowAreas.length >= 3 && debParts.length < 3) {
+    debParts.push(pick([
+      'Le cuesta mantener la atención en actividades largas; trabaja mejor con consignas cortas.',
+      'Trabaja a un ritmo más lento que el grupo; requiere tiempo adicional y seguimiento cercano.'
+    ], 3));
+  } else if (lowAreas.length >= 1 && debParts.length < 2) {
+    debParts.push(pick([
+      'Necesita fortalecer hábitos de estudio y el cumplimiento de tareas en casa.',
+      'Le cuesta mantener la atención en actividades largas; trabaja mejor con consignas cortas.'
+    ], 3));
+  } else if (!debParts.length) {
+    debParts.push('No se observaron necesidades específicas de aprendizaje durante el año; conviene seguir ofreciéndole retos acordes a su avance y oportunidades para fortalecer su seguridad al participar.');
+  }
+  const debilidades = debParts.join(' ');
+
+  // --- 3) RELACIÓN CON SUS COMPAÑEROS ---
+  const ps = graded.find(g => ['personal_social', 'personal_social_ini', 'dpcc'].includes(g.id));
+  const ef = graded.find(g => ['educacion_fisica', 'psicomotriz'].includes(g.id));
+  const com = graded.find(g => ['comunicacion', 'comunicacion_ini'].includes(g.id));
+  const rel = graded.find(g => g.id === 'religion_sec');
+
+  const socialNotas = [];
+  if (ps) socialNotas.push(ps.comps[1] || ps.nota); // Convive y participa democráticamente
+  if (ef) socialNotas.push(ef.comps[2] || ef.nota); // Interactúa a través de sus habilidades sociomotrices
+  if (com && com.comps[0]) socialNotas.push(com.comps[0]); // Se comunica oralmente
+  if (rel) socialNotas.push(rel.nota);
+  const socialLevel = socialNotas.length
+    ? summarizeNotas(socialNotas)
+    : (avgAll >= 2.5 ? 'AD' : avgAll >= 1.8 ? 'A' : avgAll >= 0.8 ? 'B' : 'C');
+
+  let relacion = '';
+  if (niv === 'inicial') {
+    relacion = {
+      AD: 'Es sociable y se integra con facilidad a los juegos en grupo. Juega y comparte con sus compañeros respetando su turno.',
+      A: 'Juega y comparte con sus compañeros y respeta su turno. Participa con agrado en las actividades grupales del aula y el recreo.',
+      B: 'Es reservado(a) al inicio y gana confianza poco a poco. En ocasiones tiene pequeños conflictos en los juegos que resuelve con ayuda de la docente.',
+      C: 'Prefiere el juego individual; conviene animar su participación en grupo y acompañarlo(a) para compartir materiales y esperar su turno.'
+    }[socialLevel];
+  } else if (niv === 'secundaria') {
+    relacion = {
+      AD: 'Es sociable, trabaja bien en equipo y ayuda a integrar a sus compañeros. Se relaciona con respeto en el aula y en las actividades escolares.',
+      A: 'Se relaciona con respeto y trabaja bien en equipo. Colabora en las actividades grupales y respeta las opiniones de los demás.',
+      B: 'Se integra gradualmente al trabajo en equipo; en ocasiones presenta desacuerdos que resuelve con la mediación del docente o de tutoría.',
+      C: 'Prefiere trabajar solo(a) o le cuesta integrarse en actividades grupales; conviene promover su participación y fortalecer el trato respetuoso en equipo.'
+    }[socialLevel];
+  } else {
+    relacion = {
+      AD: pick([
+        'Se relaciona de manera positiva con todos sus compañeros; es aceptado(a) y querido(a) por el grupo. Colabora en trabajos grupales, respeta las opiniones de los demás y ayuda a integrar a sus compañeros.',
+        'Es sociable y colabora activamente en trabajos grupales y juegos del recreo. Comparte sus materiales, respeta acuerdos y apoya a compañeros que tienen dificultades.'
+      ], 4),
+      A: pick([
+        'Se relaciona con respeto y participa en el juego y el trabajo en equipo. Colabora en trabajos grupales, comparte sus materiales y respeta las opiniones de los demás.',
+        'Se relaciona de manera positiva con sus compañeros en el aula y los recreos. Participa con agrado en trabajos en equipo y cumple las normas de convivencia.'
+      ], 4),
+      B: pick([
+        'Se relaciona de forma cordial con su grupo cercano y se integra progresivamente en las actividades grupales. En ocasiones requiere recordatorios para respetar turnos; con mediación docente resuelve los desacuerdos mediante el diálogo.',
+        'Es reservado(a) al inicio y gana confianza poco a poco con sus compañeros. Conviene animar su participación en trabajos en equipo y reforzar el respeto de turnos en los juegos.'
+      ], 4),
+      C: 'Prefiere trabajar solo(a) o le cuesta integrarse con facilidad en los juegos y trabajos grupales. Necesita acompañamiento cercano para fortalecer el respeto de turnos y el trato amable en el trabajo en equipo.'
+    }[socialLevel];
+  }
+
+  return { fortalezas, debilidades, relacion };
+}
+
+function applySectorIIIValues(s, sec3) {
+  const fields = [
+    ['fortalezas', 'f_fortalezas', sec3.fortalezas],
+    ['debilidades', 'f_debilidades', sec3.debilidades],
+    ['relacion', 'f_relacion', sec3.relacion]
+  ];
+  fields.forEach(([key, domId, text]) => {
+    const el = document.getElementById(domId);
+    if (el) insertIntoField(el, text, true);
+    else s[key] = text;
+    if (!s.importados.includes(key)) s.importados.push(key);
+  });
+}
+
+function applySectorIVValues(s, ciclo, graded, onlyAreaId) {
+  const targetAreas = visibleAreas(s).filter(a => !onlyAreaId || a.id === onlyAreaId);
+  const gradedIds = new Set(graded.map(g => g.id));
+
+  // Limpiar selecciones previas en las áreas a rehacer para evitar colisiones de "cómo aprende mejor"
+  targetAreas.forEach(a => {
+    if (gradedIds.has(a.id) && s.areas[a.id]) s.areas[a.id].sel = null;
+  });
+
+  let updatedAreas = 0;
+  let vigSkipped = 0;
+  targetAreas.forEach(a => {
+    const g = graded.find(x => x.id === a.id);
+    if (!g) return;
+    const d = s.areas[a.id];
+    const f = document.getElementById(`f_area_desc_${a.id}`);
+    if (rdBank(a.id, ciclo)) {
+      // Exactamente la misma estructura manual del Redactor en 3 partes (Sugerir -> Usar en la ficha)
+      d.sel = autoSel(s, a.id, ciclo);
+      const text = composeDesc(s, a.id, d.sel, ciclo);
+      if (f) insertIntoField(f, text, true);
+      else d.desc = text;
+      const k = `area_desc_${a.id}`;
+      if (!s.importados.includes(k)) s.importados.push(k);
+      updatedAreas++;
+      return;
+    }
+    if (!NOTAS.includes(g.nota)) { vigSkipped++; return; }
+    const fallbackText = genAreaDescCtx(a.id, ciclo, d.comps.map(l => l || g.nota));
+    if (fallbackText) {
+      if (f) insertIntoField(f, fallbackText, true);
+      else d.desc = fallbackText;
+      const k = `area_desc_${a.id}`;
+      if (!s.importados.includes(k)) s.importados.push(k);
+      updatedAreas++;
+    }
+  });
+
+  // Comprensión lectora (parte de la Sección IV, salvo en modo docente de área única)
+  let updatedLectora = false;
+  if (!onlyAreaId) {
+    const lect = buildLectoraFromGrades(s, graded);
+    if (lect) {
+      s.lectora_nivel = lect.lectora_nivel;
+      ensureLectoraOption(s);
+      const selEl = document.getElementById('f_lectora_nivel');
+      if (selEl) {
+        selEl.value = lect.lectora_nivel;
+        selEl.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      if (!s.importados.includes('lectora_nivel')) s.importados.push('lectora_nivel');
+
+      const descEl = document.getElementById('f_lectora_desc');
+      if (descEl) insertIntoField(descEl, lect.lectora_desc, true);
+      else s.lectora_desc = lect.lectora_desc;
+      if (!s.importados.includes('lectora_desc')) s.importados.push('lectora_desc');
+      updatedLectora = true;
+    }
+  }
+  return { updatedAreas, vigSkipped, updatedLectora };
+}
+
+function autocompletarSegunNotas(scope = 'III_IV') {
+  const s = currentStudent();
+  if (!s) return;
+  if (window.__anexo3ReadOnly) {
+    showToast('Año histórico en modo solo lectura: no se pueden modificar las fichas.', 'warning');
+    return;
+  }
+
+  const info = typeof rolAreaInfo === 'function' ? rolAreaInfo() : { isArea: false, areaId: '' };
+  const effectiveScope = info.isArea ? 'IV' : scope;
+  const doIII = effectiveScope === 'III' || effectiveScope === 'III_IV';
+  const doIV = effectiveScope === 'IV' || effectiveScope === 'III_IV';
+
+  const graded = collectGradedAreas(s);
+  const relevantGraded = info.isArea ? graded.filter(g => g.id === info.areaId) : graded;
+  if (!relevantGraded.length) {
+    showToast('Este estudiante aún no tiene calificaciones importadas o registradas en la Sección IV.', 'warning');
+    return;
+  }
+
+  let ciclo = '';
+  if (doIV) {
+    ciclo = currentCiclo() || cicloFromGrado(s.grado || INST.grado_def);
+    if (!ciclo) {
+      showToast('Indica el grado en Datos generales (p. ej. 4.° de Primaria) o elige el ciclo en el Asistente.', 'warning');
+      return;
+    }
+  }
+
+  const hasExistingIII = doIII && ['fortalezas', 'debilidades', 'relacion'].some(k => String(s[k] || '').trim().length > 0);
+  const hasExistingIV = doIV && (
+    visibleAreas(s)
+      .filter(a => (!info.isArea || a.id === info.areaId) && relevantGraded.some(g => g.id === a.id))
+      .some(a => String((s.areas[a.id] && s.areas[a.id].desc) || '').trim().length > 0)
+    || (!info.isArea && (String(s.lectora_nivel || '').trim().length > 0 || String(s.lectora_desc || '').trim().length > 0))
+  );
+
+  const runFill = () => {
+    let msgParts = [];
+    if (doIII) {
+      const sec3 = buildSectionIIIFromGrades(s, graded);
+      applySectorIIIValues(s, sec3);
+      msgParts.push('Sección III (Estudiante)');
+    }
+    if (doIV) {
+      const res = applySectorIVValues(s, ciclo, relevantGraded, info.isArea ? info.areaId : null);
+      msgParts.push(`Sección IV (${res.updatedAreas} área(s)${res.updatedLectora ? ' + comprensión lectora' : ''})`);
+      if (res.vigSkipped) {
+        showToast(`${res.vigSkipped} área(s) con nota vigesimal requieren revisión manual en el Asistente.`, 'info');
+      }
+    }
+    s.actualizado = Date.now();
+    renderImportedMarks(s);
+    updateProgress(s);
+    renderStudentList();
+    if (guideOpen) renderGuide();
+    saveToStorage();
+    showToast(`Completado según calificaciones: ${msgParts.join(' y ')}. Revisa y ajusta si lo deseas.`, 'success');
+  };
+
+  if (hasExistingIII || hasExistingIV) {
+    const label = doIII && doIV ? 'las Secciones III y IV' : doIII ? 'la Sección III (Estudiante)' : 'la Sección IV (Estudiante y aprendizaje)';
+    openConfirmDialog({
+      title: `Rehacer ${label}`,
+      message: `Ya existe contenido en ${label}. ¿Deseas rehacerlo por completo según las calificaciones importadas usando la estructura manual? Las notas y las demás secciones (I, II, V, VI, VII y VIII) no se modificarán.`,
+      okLabel: 'Sí, rehacer',
+      okClass: 'px-4 py-2 text-sm font-medium text-white bg-amber-600 hover:bg-amber-700 rounded-xl transition',
+      onConfirm: runFill
+    });
+  } else {
+    runFill();
+  }
 }
 function loadExamples() {
   saveCurrentStudent(false);
@@ -4575,6 +5117,10 @@ try {
       const payload = msg.payload || {};
       activeAreaOnlyId = payload.areaOnlyId || null;
       isReadOnlyMode = Boolean(payload.readOnly);
+      window.__anexo3ReadOnly = isReadOnlyMode;
+      document.querySelectorAll('[data-auto-notas-btn]').forEach(btn => {
+        btn.classList.toggle('hidden', isReadOnlyMode);
+      });
 
       // Apply institutional & teacher config
       INST = { ...INST_DEFAULT, ...(payload.inst || {}) };
