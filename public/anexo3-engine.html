@@ -78,6 +78,11 @@
   .pf-firmas > div { flex: 1; } .pf-firmas .ln { border-top: 0.7pt solid #000; margin: 0 12pt 3pt; }
   /* Campo vacío con el cursor: se resalta para indicar que falta llenarlo */
   .campo-vacio { background: #fffbeb !important; border-color: #f59e0b !important; box-shadow: 0 0 0 3px rgba(245, 158, 11, .25) !important; }
+  .btn-auto-accept { background-color: #1d4ed8 !important; color: #ffffff !important; border: 1px solid #1e40af !important; cursor: pointer; }
+  .btn-auto-accept:hover { background-color: #1e40af !important; }
+  .btn-auto-accept:disabled { opacity: 0.45 !important; cursor: not-allowed !important; }
+  .auto-opt-card { display: flex; align-items: flex-start; gap: 0.65rem; padding: 0.75rem; border: 1px solid #e2e8f0; border-radius: 0.75rem; background: #f8fafc; cursor: pointer; transition: border-color .15s, background-color .15s; }
+  .auto-opt-card:hover { border-color: #93c5fd; background: #eff6ff; }
 </style>
 </head>
 <body class="bg-slate-50 text-slate-800 antialiased">
@@ -93,8 +98,54 @@
     </div>
     <p class="text-sm text-slate-600 mb-6" id="confirm-message">¿Estás seguro de continuar?</p>
     <div class="flex justify-end gap-3">
-      <button id="confirm-cancel" class="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition">Cancelar</button>
-      <button id="confirm-ok" class="px-4 py-2 text-sm font-medium text-white bg-rose-600 hover:bg-rose-700 rounded-xl transition">Eliminar</button>
+      <button id="confirm-cancel" type="button" class="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition">Cancelar</button>
+      <button id="confirm-ok" type="button" class="px-4 py-2 text-sm font-medium text-white bg-rose-600 hover:bg-rose-700 rounded-xl transition">Aceptar</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal: Autocompletar / Rehacer Secciones III y IV según calificaciones -->
+<div id="auto-fill-modal" class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 hidden items-center justify-center p-4 no-print" role="dialog" aria-modal="true" aria-labelledby="auto-fill-title">
+  <div class="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 border border-slate-200">
+    <div class="flex items-center gap-3 mb-3">
+      <div class="p-2 bg-indigo-100 text-indigo-700 rounded-xl"><i data-icon="wand-sparkles" class="w-5 h-5"></i></div>
+      <div>
+        <h3 class="text-base font-bold text-slate-900" id="auto-fill-title">Autocompletar / Rehacer según calificaciones</h3>
+        <p class="text-xs text-slate-500">Elige libremente qué sección(es) deseas completar o rehacer</p>
+      </div>
+    </div>
+
+    <div class="space-y-2.5 my-4">
+      <label id="auto-opt-iii-wrap" class="auto-opt-card">
+        <input id="auto-chk-iii" type="checkbox" class="mt-1 rounded border-slate-300" />
+        <div class="flex-1 min-w-0">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-sm font-semibold text-slate-900">III. Estudiante</span>
+            <span id="auto-badge-iii" class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600"></span>
+          </div>
+          <p class="text-xs text-slate-500 mt-0.5">Fortalezas, debilidades/necesidades y relación con sus pares.</p>
+        </div>
+      </label>
+
+      <label id="auto-opt-iv-wrap" class="auto-opt-card">
+        <input id="auto-chk-iv" type="checkbox" class="mt-1 rounded border-slate-300" />
+        <div class="flex-1 min-w-0">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-sm font-semibold text-slate-900">IV. Estudiante y aprendizaje</span>
+            <span id="auto-badge-iv" class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600"></span>
+          </div>
+          <p class="text-xs text-slate-500 mt-0.5">Descripciones de logros por área según la calificación + comprensión lectora (estructura manual).</p>
+        </div>
+      </label>
+    </div>
+
+    <p id="auto-fill-note" class="text-xs text-slate-600 bg-amber-50 border border-amber-100 rounded-xl p-3 mb-5 leading-relaxed">
+      Solo se modificarán las secciones marcadas arriba. Las calificaciones y las demás secciones (I, II, V, VI, VII y VIII) permanecerán intactas.
+    </p>
+
+    <div class="flex justify-end gap-3">
+      <button id="auto-fill-cancel" type="button" class="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition cursor-pointer">Cancelar</button>
+      <button id="auto-fill-accept" type="button" class="px-4 py-2 text-sm font-semibold rounded-xl transition btn-auto-accept">Aceptar</button>
     </div>
   </div>
 </div>
@@ -2927,8 +2978,8 @@ function openConfirmDialog({ title, message, okLabel, okClass, onConfirm }) {
   if (titleEl) titleEl.textContent = title || 'Confirmar acción';
   if (msgEl) msgEl.textContent = message || '¿Estás seguro de continuar?';
   if (okBtn) {
-    okBtn.textContent = okLabel || 'Confirmar';
-    okBtn.className = okClass || 'px-4 py-2 text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl transition';
+    okBtn.textContent = okLabel || 'Aceptar';
+    okBtn.className = okClass || 'px-4 py-2 text-sm font-semibold rounded-xl transition btn-auto-accept';
   }
   openModal('confirm-modal');
 }
@@ -4751,6 +4802,77 @@ function applySectorIVValues(s, ciclo, graded, onlyAreaId) {
   return { updatedAreas, vigSkipped, updatedLectora };
 }
 
+function executeAutoFillFromModal() {
+  const s = currentStudent();
+  if (!s) { closeModal('auto-fill-modal'); return; }
+  if (window.__anexo3ReadOnly) {
+    closeModal('auto-fill-modal');
+    showToast('Año histórico en modo solo lectura: no se pueden modificar las fichas.', 'warning');
+    return;
+  }
+
+  const info = typeof rolAreaInfo === 'function' ? rolAreaInfo() : { isArea: false, areaId: '' };
+  const chkIII = document.getElementById('auto-chk-iii');
+  const chkIV = document.getElementById('auto-chk-iv');
+  const doIII = !info.isArea && Boolean(chkIII && chkIII.checked);
+  const doIV = Boolean(chkIV && chkIV.checked);
+
+  if (!doIII && !doIV) {
+    showToast('Marca al menos una sección (III o IV) antes de pulsar Aceptar.', 'warning');
+    return;
+  }
+
+  const graded = collectGradedAreas(s);
+  const relevantGraded = info.isArea ? graded.filter(g => g.id === info.areaId) : graded;
+  if (!relevantGraded.length) {
+    closeModal('auto-fill-modal');
+    showToast('Este estudiante aún no tiene calificaciones importadas o registradas en la Sección IV.', 'warning');
+    return;
+  }
+
+  let ciclo = '';
+  if (doIV) {
+    ciclo = currentCiclo() || cicloFromGrado(s.grado || INST.grado_def);
+    if (!ciclo) {
+      closeModal('auto-fill-modal');
+      showToast('Indica el grado en Datos generales (p. ej. 4.° de Primaria) o elige el ciclo en el Asistente.', 'warning');
+      return;
+    }
+  }
+
+  closeModal('auto-fill-modal');
+
+  let msgParts = [];
+  if (doIII) {
+    const sec3 = buildSectionIIIFromGrades(s, graded);
+    applySectorIIIValues(s, sec3);
+    msgParts.push('Sección III (Estudiante)');
+  }
+  if (doIV) {
+    const res = applySectorIVValues(s, ciclo, relevantGraded, info.isArea ? info.areaId : null);
+    msgParts.push(`Sección IV (${res.updatedAreas} área(s)${res.updatedLectora ? ' + comprensión lectora' : ''})`);
+    if (res.vigSkipped) {
+      showToast(`${res.vigSkipped} área(s) con nota vigesimal requieren revisión manual en el Asistente.`, 'info');
+    }
+  }
+  s.actualizado = Date.now();
+  renderImportedMarks(s);
+  updateProgress(s);
+  renderStudentList();
+  if (guideOpen) renderGuide();
+  saveToStorage();
+  showToast(`Completado según calificaciones: ${msgParts.join(' y ')}. Puedes revisar o ajustar lo que desees.`, 'success');
+}
+
+function syncAutoFillAcceptState() {
+  const chkIII = document.getElementById('auto-chk-iii');
+  const chkIV = document.getElementById('auto-chk-iv');
+  const acceptBtn = document.getElementById('auto-fill-accept');
+  if (acceptBtn) {
+    acceptBtn.disabled = !(Boolean(chkIII && chkIII.checked) || Boolean(chkIV && chkIV.checked));
+  }
+}
+
 function autocompletarSegunNotas(scope = 'III_IV') {
   const s = currentStudent();
   if (!s) return;
@@ -4760,10 +4882,6 @@ function autocompletarSegunNotas(scope = 'III_IV') {
   }
 
   const info = typeof rolAreaInfo === 'function' ? rolAreaInfo() : { isArea: false, areaId: '' };
-  const effectiveScope = info.isArea ? 'IV' : scope;
-  const doIII = effectiveScope === 'III' || effectiveScope === 'III_IV';
-  const doIV = effectiveScope === 'IV' || effectiveScope === 'III_IV';
-
   const graded = collectGradedAreas(s);
   const relevantGraded = info.isArea ? graded.filter(g => g.id === info.areaId) : graded;
   if (!relevantGraded.length) {
@@ -4771,58 +4889,48 @@ function autocompletarSegunNotas(scope = 'III_IV') {
     return;
   }
 
-  let ciclo = '';
-  if (doIV) {
-    ciclo = currentCiclo() || cicloFromGrado(s.grado || INST.grado_def);
-    if (!ciclo) {
-      showToast('Indica el grado en Datos generales (p. ej. 4.° de Primaria) o elige el ciclo en el Asistente.', 'warning');
-      return;
-    }
-  }
-
-  const hasExistingIII = doIII && ['fortalezas', 'debilidades', 'relacion'].some(k => String(s[k] || '').trim().length > 0);
-  const hasExistingIV = doIV && (
+  const hasExistingIII = ['fortalezas', 'debilidades', 'relacion'].some(k => String(s[k] || '').trim().length > 0);
+  const hasExistingIV = (
     visibleAreas(s)
       .filter(a => (!info.isArea || a.id === info.areaId) && relevantGraded.some(g => g.id === a.id))
       .some(a => String((s.areas[a.id] && s.areas[a.id].desc) || '').trim().length > 0)
     || (!info.isArea && (String(s.lectora_nivel || '').trim().length > 0 || String(s.lectora_desc || '').trim().length > 0))
   );
 
-  const runFill = () => {
-    let msgParts = [];
-    if (doIII) {
-      const sec3 = buildSectionIIIFromGrades(s, graded);
-      applySectorIIIValues(s, sec3);
-      msgParts.push('Sección III (Estudiante)');
-    }
-    if (doIV) {
-      const res = applySectorIVValues(s, ciclo, relevantGraded, info.isArea ? info.areaId : null);
-      msgParts.push(`Sección IV (${res.updatedAreas} área(s)${res.updatedLectora ? ' + comprensión lectora' : ''})`);
-      if (res.vigSkipped) {
-        showToast(`${res.vigSkipped} área(s) con nota vigesimal requieren revisión manual en el Asistente.`, 'info');
-      }
-    }
-    s.actualizado = Date.now();
-    renderImportedMarks(s);
-    updateProgress(s);
-    renderStudentList();
-    if (guideOpen) renderGuide();
-    saveToStorage();
-    showToast(`Completado según calificaciones: ${msgParts.join(' y ')}. Revisa y ajusta si lo deseas.`, 'success');
-  };
+  const optIIIWrap = document.getElementById('auto-opt-iii-wrap');
+  const chkIII = document.getElementById('auto-chk-iii');
+  const chkIV = document.getElementById('auto-chk-iv');
+  const badgeIII = document.getElementById('auto-badge-iii');
+  const badgeIV = document.getElementById('auto-badge-iv');
+  const noteEl = document.getElementById('auto-fill-note');
 
-  if (hasExistingIII || hasExistingIV) {
-    const label = doIII && doIV ? 'las Secciones III y IV' : doIII ? 'la Sección III (Estudiante)' : 'la Sección IV (Estudiante y aprendizaje)';
-    openConfirmDialog({
-      title: `Rehacer ${label}`,
-      message: `Ya existe contenido en ${label}. ¿Deseas rehacerlo por completo según las calificaciones importadas usando la estructura manual? Las notas y las demás secciones (I, II, V, VI, VII y VIII) no se modificarán.`,
-      okLabel: 'Sí, rehacer',
-      okClass: 'px-4 py-2 text-sm font-medium text-white bg-amber-600 hover:bg-amber-700 rounded-xl transition',
-      onConfirm: runFill
-    });
-  } else {
-    runFill();
+  if (optIIIWrap) optIIIWrap.classList.toggle('hidden', info.isArea);
+  if (chkIII) {
+    chkIII.checked = !info.isArea && (scope === 'III' || scope === 'III_IV');
   }
+  if (chkIV) {
+    chkIV.checked = info.isArea || scope === 'IV' || scope === 'III_IV';
+  }
+  if (badgeIII) {
+    badgeIII.textContent = hasExistingIII ? 'Con texto (rehacer)' : 'Vacía (completar)';
+    badgeIII.className = hasExistingIII
+      ? 'text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800'
+      : 'text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800';
+  }
+  if (badgeIV) {
+    badgeIV.textContent = hasExistingIV ? 'Con texto (rehacer)' : 'Vacía (completar)';
+    badgeIV.className = hasExistingIV
+      ? 'text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800'
+      : 'text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800';
+  }
+  if (noteEl) {
+    noteEl.textContent = (hasExistingIII || hasExistingIV)
+      ? 'Si una sección marcada ya tiene contenido, se rehará según las calificaciones importadas usando la estructura manual. Las notas y las demás secciones (I, II, V, VI, VII y VIII) no se modificarán.'
+      : 'Solo se completarán las secciones que dejes marcadas arriba según las calificaciones importadas. Las notas y las demás secciones (I, II, V, VI, VII y VIII) no se modificarán.';
+  }
+
+  syncAutoFillAcceptState();
+  openModal('auto-fill-modal');
 }
 function loadExamples() {
   saveCurrentStudent(false);
@@ -4917,12 +5025,16 @@ function applyLista() {
    ========================================================= */
 document.getElementById('confirm-cancel').onclick = () => closeModal('confirm-modal');
 document.getElementById('confirm-ok').onclick = confirmDelete;
+document.getElementById('auto-fill-cancel').onclick = () => closeModal('auto-fill-modal');
+document.getElementById('auto-fill-accept').onclick = executeAutoFillFromModal;
+document.getElementById('auto-chk-iii').addEventListener('change', syncAutoFillAcceptState);
+document.getElementById('auto-chk-iv').addEventListener('change', syncAutoFillAcceptState);
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && guideOpen) toggleGuide(false);
-  if (e.key === 'Escape') ['confirm-modal', 'pdf-modal', 'print-modal', 'inst-modal', 'lista-modal'].forEach(id => { if (!document.getElementById(id).classList.contains('hidden') && !importing) closeModal(id); });
+  if (e.key === 'Escape') ['confirm-modal', 'auto-fill-modal', 'pdf-modal', 'print-modal', 'inst-modal', 'lista-modal'].forEach(id => { if (!document.getElementById(id).classList.contains('hidden') && !importing) closeModal(id); });
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveCurrentStudent(true); }
 });
-['confirm-modal', 'pdf-modal', 'print-modal', 'inst-modal', 'lista-modal'].forEach(id => {
+['confirm-modal', 'auto-fill-modal', 'pdf-modal', 'print-modal', 'inst-modal', 'lista-modal'].forEach(id => {
   document.getElementById(id).addEventListener('click', e => { if (e.target.id === id && !importing) closeModal(id); });
 });
 window.addEventListener('beforeunload', () => { clearTimeout(saveTimeout); try { localStorage.setItem(STORAGE_KEY, JSON.stringify(students)); } catch (e) {} });
