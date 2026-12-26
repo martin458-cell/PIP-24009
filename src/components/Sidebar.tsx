@@ -427,7 +427,12 @@ export default function Sidebar({
                       {currentUser.displayName}
                     </p>
                     <span className="text-[9px] text-slate-500 font-mono">
-                      {currentUser.role === "admin" ? "Admin PIP" : "Docente"} • {currentUser.dni ? `DNI ${currentUser.dni}` : "Google"}
+                      {currentUser.role === "admin" ? "Admin PIP" : "Docente"} •{" "}
+                      {currentUser.dni
+                        ? `DNI ${currentUser.dni}`
+                        : currentUser.authMethod === "admin_clave"
+                        ? "Clave PIP"
+                        : "Verificado"}
                     </span>
                   </div>
                 </div>

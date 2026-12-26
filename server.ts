@@ -18,16 +18,20 @@ const PORT = 3000;
 // Disable Express fingerprinting header
 app.disable("x-powered-by");
 
-// Load Firebase Project ID for cryptographic Firebase ID token verification
+// Load Firebase Project ID & Database ID from firebase-applet-config.json
 let FIREBASE_PROJECT_ID = "";
+let FIREBASE_DATABASE_ID = "(default)";
 try {
   const cfgPath = path.join(process.cwd(), "firebase-applet-config.json");
   const rawCfg = JSON.parse(fs.readFileSync(cfgPath, "utf-8"));
   if (typeof rawCfg.projectId === "string") {
     FIREBASE_PROJECT_ID = rawCfg.projectId.trim();
   }
+  if (typeof rawCfg.firestoreDatabaseId === "string" && rawCfg.firestoreDatabaseId.trim()) {
+    FIREBASE_DATABASE_ID = rawCfg.firestoreDatabaseId.trim();
+  }
 } catch (err) {
-  console.warn("Could not read firebase-applet-config.json projectId:", err);
+  console.warn("Could not read firebase-applet-config.json:", err);
 }
 
 // Baseline HTTP security headers (iframe-compatible for AI Studio preview)
@@ -46,8 +50,209 @@ app.use((_req, res, next) => {
 app.use(express.json({ limit: "512kb" }));
 
 // =========================================================================
-// Cryptographic Firebase ID Token Verification (RS256 against Google X.509)
-// Zero external packages or Admin IAM required.
+// Server-Side HMAC-SHA256 Session Tokens + PBKDF2-SHA256 Admin Passcode Auth
+// - Zero hardcoded passwords
+// - Optional process.env.ADMIN_PASSCODE always takes precedence when set
+// - First-run claim atomically derives salted PBKDF2-SHA256 hash & locks setup
+// =========================================================================
+const SESSION_SIGNING_KEY =
+  process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
+    ? process.env.SESSION_SECRET.trim()
+    : crypto.randomBytes(32).toString("hex");
+
+const SESSION_TTL_SECONDS = 8 * 60 * 60; // 8 hours
+const PBKDF2_ITERATIONS = 120_000;
+const PBKDF2_KEYLEN = 32;
+const DEFAULT_ADMIN_EMAIL_META = "martinherickcahuanamendoza@gmail.com";
+
+interface AdminStoredCreds {
+  hashHex: string;
+  saltHex: string;
+}
+
+let cachedAdminCreds: AdminStoredCreds | null = null;
+
+function constantTimeEqualSecret(a: string, b: string): boolean {
+  const hashA = crypto.createHash("sha256").update(a, "utf8").digest();
+  const hashB = crypto.createHash("sha256").update(b, "utf8").digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+function derivePbkdf2Sha256Hex(password: string, saltHex: string): string {
+  const saltBuf = Buffer.from(saltHex, "hex");
+  return crypto
+    .pbkdf2Sync(password.trim(), saltBuf, PBKDF2_ITERATIONS, PBKDF2_KEYLEN, "sha256")
+    .toString("hex");
+}
+
+function isValidHex64(val: unknown): val is string {
+  return typeof val === "string" && /^[0-9a-f]{64}$/.test(val);
+}
+
+function isValidHex32(val: unknown): val is string {
+  return typeof val === "string" && /^[0-9a-f]{32}$/.test(val);
+}
+
+function getFirestoreSecurityDocUrl(): string | null {
+  if (!FIREBASE_PROJECT_ID || !FIREBASE_DATABASE_ID) return null;
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    FIREBASE_PROJECT_ID
+  )}/databases/${encodeURIComponent(FIREBASE_DATABASE_ID)}/documents/configuracion_sistema/seguridad`;
+}
+
+interface FirestoreSecurityDoc {
+  fields?: Record<string, { stringValue?: string; integerValue?: string; doubleValue?: number; booleanValue?: boolean }>;
+}
+
+async function fetchFirestoreSecurityDoc(): Promise<FirestoreSecurityDoc | null> {
+  const url = getFirestoreSecurityDocUrl();
+  if (!url) return null;
+  try {
+    const resp = await fetch(url, { method: "GET" });
+    if (resp.status === 404) return null;
+    if (!resp.ok) return null;
+    return (await resp.json()) as FirestoreSecurityDoc;
+  } catch {
+    return null;
+  }
+}
+
+async function getStoredAdminCreds(): Promise<AdminStoredCreds | null> {
+  const docData = await fetchFirestoreSecurityDoc();
+  const hashHex = docData?.fields?.adminPassHash?.stringValue;
+  const saltHex = docData?.fields?.adminPassSalt?.stringValue;
+  if (isValidHex64(hashHex) && isValidHex32(saltHex)) {
+    cachedAdminCreds = { hashHex, saltHex };
+    return cachedAdminCreds;
+  }
+  return cachedAdminCreds;
+}
+
+async function persistAdminCredsToFirestore(hashHex: string, saltHex: string): Promise<boolean> {
+  const url = getFirestoreSecurityDocUrl();
+  if (!url) return false;
+
+  const existingDoc = await fetchFirestoreSecurityDoc();
+  const existingFields = existingDoc?.fields || {};
+
+  const fields: Record<string, unknown> = {
+    id: { stringValue: "seguridad" },
+    adminEmail: {
+      stringValue: existingFields.adminEmail?.stringValue || DEFAULT_ADMIN_EMAIL_META,
+    },
+    adminPassHash: { stringValue: hashHex },
+    adminPassSalt: { stringValue: saltHex },
+    sessionTimeoutMinutes:
+      existingFields.sessionTimeoutMinutes?.integerValue !== undefined
+        ? { integerValue: existingFields.sessionTimeoutMinutes.integerValue }
+        : typeof existingFields.sessionTimeoutMinutes?.doubleValue === "number"
+        ? { integerValue: String(Math.round(existingFields.sessionTimeoutMinutes.doubleValue)) }
+        : { integerValue: "30" },
+    requireSecondaryPinForArchiveUnlock: {
+      booleanValue: Boolean(existingFields.requireSecondaryPinForArchiveUnlock?.booleanValue),
+    },
+    updatedAt: { stringValue: new Date().toISOString() },
+    updatedBy: { stringValue: "admin_pip" },
+  };
+
+  const secHash = existingFields.secondaryPinHash?.stringValue;
+  const secSalt = existingFields.secondaryPinSalt?.stringValue;
+  if (isValidHex64(secHash) && isValidHex32(secSalt)) {
+    fields.secondaryPinHash = { stringValue: secHash };
+    fields.secondaryPinSalt = { stringValue: secSalt };
+  }
+
+  try {
+    const resp = await fetch(url, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fields }),
+    });
+    return resp.ok;
+  } catch {
+    return false;
+  }
+}
+
+function getEnvAdminPasscode(): string {
+  const val = process.env.ADMIN_PASSCODE;
+  return typeof val === "string" ? val.trim() : "";
+}
+
+function base64UrlEncode(buf: Buffer | string): string {
+  return Buffer.from(buf)
+    .toString("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "");
+}
+
+function base64UrlDecode(segment: string): Buffer {
+  const normalized = segment.replace(/-/g, "+").replace(/_/g, "/");
+  const pad = normalized.length % 4 === 0 ? "" : "=".repeat(4 - (normalized.length % 4));
+  return Buffer.from(normalized + pad, "base64");
+}
+
+function issueSessionToken(uid: string, role: "admin" | "directivo" | "docente"): string {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const payloadObj = {
+    sub: uid,
+    role,
+    iat: nowSec,
+    exp: nowSec + SESSION_TTL_SECONDS,
+  };
+  const payloadB64 = base64UrlEncode(JSON.stringify(payloadObj));
+  const sigB64 = base64UrlEncode(
+    crypto.createHmac("sha256", SESSION_SIGNING_KEY).update(`v1.${payloadB64}`).digest()
+  );
+  return `v1.${payloadB64}.${sigB64}`;
+}
+
+interface VerifiedSessionUser {
+  uid: string;
+  email: string;
+  role: string;
+}
+
+function verifySessionToken(token: string): VerifiedSessionUser | null {
+  if (typeof token !== "string") return null;
+  const parts = token.split(".");
+  if (parts.length !== 3 || parts[0] !== "v1") return null;
+
+  const [, payloadB64, sigB64] = parts;
+  const expectedSig = base64UrlEncode(
+    crypto.createHmac("sha256", SESSION_SIGNING_KEY).update(`v1.${payloadB64}`).digest()
+  );
+  if (!constantTimeEqualSecret(sigB64, expectedSig)) return null;
+
+  try {
+    const payload = JSON.parse(base64UrlDecode(payloadB64).toString("utf-8")) as {
+      sub?: string;
+      role?: string;
+      exp?: number;
+    };
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (
+      typeof payload.sub !== "string" ||
+      payload.sub.length === 0 ||
+      typeof payload.role !== "string" ||
+      typeof payload.exp !== "number" ||
+      payload.exp <= nowSec
+    ) {
+      return null;
+    }
+    return {
+      uid: payload.sub,
+      email: payload.role === "admin" ? DEFAULT_ADMIN_EMAIL_META : `${payload.sub}@iepm24009.local`,
+      role: payload.role,
+    };
+  } catch {
+    return null;
+  }
+}
+
+// =========================================================================
+// Cryptographic Firebase ID Token Verification (Optional Back-Compat)
 // =========================================================================
 const GOOGLE_CERTS_URL =
   "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com";
@@ -74,22 +279,11 @@ async function getGooglePublicCerts(): Promise<Record<string, string>> {
   return cachedCerts;
 }
 
-function base64UrlDecode(segment: string): Buffer {
-  const normalized = segment.replace(/-/g, "+").replace(/_/g, "/");
-  const pad = normalized.length % 4 === 0 ? "" : "=".repeat(4 - (normalized.length % 4));
-  return Buffer.from(normalized + pad, "base64");
-}
-
-interface VerifiedFirebaseUser {
-  uid: string;
-  email: string;
-}
-
 interface AuthenticatedRequest extends Request {
-  verifiedUser?: VerifiedFirebaseUser;
+  verifiedUser?: VerifiedSessionUser;
 }
 
-async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseUser | null> {
+async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedSessionUser | null> {
   if (!FIREBASE_PROJECT_ID || typeof idToken !== "string") return null;
   const parts = idToken.split(".");
   if (parts.length !== 3) return null;
@@ -147,10 +341,11 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseU
   return {
     uid: payload.sub,
     email: payload.email.toLowerCase().trim(),
+    role: "verified",
   };
 }
 
-async function requireFirebaseAuth(
+async function requireAppAuth(
   req: AuthenticatedRequest,
   res: Response,
   next: NextFunction
@@ -164,15 +359,21 @@ async function requireFirebaseAuth(
     }
 
     const token = authHeader.slice(7).trim();
-    const verified = await verifyFirebaseIdToken(token);
-    if (!verified) {
-      return res.status(401).json({
-        error: "Token de sesión inválido o expirado. Vuelva a iniciar sesión.",
-      });
+    const sessionUser = verifySessionToken(token);
+    if (sessionUser) {
+      req.verifiedUser = sessionUser;
+      return next();
     }
 
-    req.verifiedUser = verified;
-    return next();
+    const fbVerified = await verifyFirebaseIdToken(token);
+    if (fbVerified) {
+      req.verifiedUser = fbVerified;
+      return next();
+    }
+
+    return res.status(401).json({
+      error: "Sesión inválida o expirada. Vuelva a iniciar sesión.",
+    });
   } catch {
     return res.status(401).json({
       error: "No se pudo verificar la autenticación de la solicitud.",
@@ -180,12 +381,48 @@ async function requireFirebaseAuth(
   }
 }
 
+function requireAdminSession(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+) {
+  const authHeader = req.headers.authorization || "";
+  if (!authHeader.startsWith("Bearer ")) {
+    return res.status(401).json({ error: "Sesión de administrador requerida." });
+  }
+  const token = authHeader.slice(7).trim();
+  const sessionUser = verifySessionToken(token);
+  if (!sessionUser || sessionUser.role !== "admin") {
+    return res.status(403).json({ error: "Solo el Administrador PIP puede realizar esta acción." });
+  }
+  req.verifiedUser = sessionUser;
+  return next();
+}
+
 // =========================================================================
-// Sliding-Window Rate Limiter for AI Endpoints (20 req / 15 min per user)
+// Sliding-Window Rate Limiters (Auth & AI Endpoints)
 // =========================================================================
 const RATE_WINDOW_MS = 15 * 60 * 1000;
 const RATE_MAX_REQUESTS = 20;
+const AUTH_MAX_REQUESTS = 12;
 const rateBuckets = new Map<string, number[]>();
+const authBuckets = new Map<string, number[]>();
+
+function authRateLimiter(req: Request, res: Response, next: NextFunction) {
+  const key = req.ip || "unknown";
+  const now = Date.now();
+  const timestamps = (authBuckets.get(key) || []).filter((t) => now - t < RATE_WINDOW_MS);
+
+  if (timestamps.length >= AUTH_MAX_REQUESTS) {
+    return res.status(429).json({
+      error: "Demasiados intentos en poco tiempo. Espere unos minutos antes de intentar nuevamente.",
+    });
+  }
+
+  timestamps.push(now);
+  authBuckets.set(key, timestamps);
+  return next();
+}
 
 function aiRateLimiter(req: AuthenticatedRequest, res: Response, next: NextFunction) {
   const key = req.verifiedUser?.uid || req.ip || "unknown";
@@ -202,6 +439,172 @@ function aiRateLimiter(req: AuthenticatedRequest, res: Response, next: NextFunct
   rateBuckets.set(key, timestamps);
   return next();
 }
+
+// =========================================================================
+// API ROUTES: Admin Passcode Auth (No Email / Google Validation Required)
+// =========================================================================
+app.get("/api/auth/admin-status", async (_req: Request, res: Response) => {
+  try {
+    if (getEnvAdminPasscode()) {
+      return res.json({ configured: true, mode: "env" });
+    }
+    const stored = await getStoredAdminCreds();
+    return res.json({
+      configured: Boolean(stored),
+      mode: stored ? "stored" : "unconfigured",
+    });
+  } catch {
+    return res.json({
+      configured: Boolean(cachedAdminCreds),
+      mode: cachedAdminCreds ? "stored" : "unconfigured",
+    });
+  }
+});
+
+app.post("/api/auth/admin-setup", authRateLimiter, async (req: Request, res: Response) => {
+  try {
+    if (getEnvAdminPasscode()) {
+      return res.status(403).json({
+        error: "La clave de administrador ya está configurada en el servidor.",
+      });
+    }
+
+    const existing = await getStoredAdminCreds();
+    if (existing) {
+      return res.status(409).json({
+        error: "La clave de Administrador PIP ya fue configurada previamente. Ingrese con su clave.",
+      });
+    }
+
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const password = typeof body.password === "string" ? body.password.trim() : "";
+    if (password.length < 6 || password.length > 128) {
+      return res.status(400).json({
+        error: "La clave de Administrador PIP debe tener entre 6 y 128 caracteres.",
+      });
+    }
+
+    const saltHex = crypto.randomBytes(16).toString("hex");
+    const hashHex = derivePbkdf2Sha256Hex(password, saltHex);
+    cachedAdminCreds = { hashHex, saltHex };
+
+    const persisted = await persistAdminCredsToFirestore(hashHex, saltHex);
+    const token = issueSessionToken("admin_pip", "admin");
+
+    return res.json({
+      token,
+      persisted,
+      adminPassHash: hashHex,
+      adminPassSalt: saltHex,
+      mode: "stored",
+    });
+  } catch (err) {
+    console.error("Error in /api/auth/admin-setup:", err);
+    return res.status(500).json({
+      error: "No se pudo configurar la clave de Administrador PIP.",
+    });
+  }
+});
+
+app.post("/api/auth/admin-login", authRateLimiter, async (req: Request, res: Response) => {
+  try {
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const password = typeof body.password === "string" ? body.password.trim() : "";
+    if (!password || password.length > 128) {
+      return res.status(400).json({
+        error: "Ingrese su clave de Administrador PIP.",
+      });
+    }
+
+    const envPasscode = getEnvAdminPasscode();
+    if (envPasscode) {
+      if (!constantTimeEqualSecret(password, envPasscode)) {
+        return res.status(401).json({
+          error: "Clave de Administrador PIP incorrecta.",
+        });
+      }
+      const token = issueSessionToken("admin_pip", "admin");
+      return res.json({ token, mode: "env" });
+    }
+
+    const stored = await getStoredAdminCreds();
+    if (!stored) {
+      return res.status(409).json({
+        error: "Aún no se ha creado una clave de Administrador PIP. Configúrela primero.",
+        needsSetup: true,
+      });
+    }
+
+    const candidateHash = derivePbkdf2Sha256Hex(password, stored.saltHex);
+    if (!constantTimeEqualSecret(candidateHash, stored.hashHex)) {
+      return res.status(401).json({
+        error: "Clave de Administrador PIP incorrecta.",
+      });
+    }
+
+    const token = issueSessionToken("admin_pip", "admin");
+    return res.json({ token, mode: "stored" });
+  } catch (err) {
+    console.error("Error in /api/auth/admin-login:", err);
+    return res.status(500).json({
+      error: "No se pudo verificar la clave de Administrador PIP.",
+    });
+  }
+});
+
+app.post(
+  "/api/auth/admin-change-password",
+  requireAdminSession,
+  authRateLimiter,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      if (getEnvAdminPasscode()) {
+        return res.status(400).json({
+          error:
+            "La clave de administrador está gestionada mediante la variable segura ADMIN_PASSCODE en Secrets.",
+        });
+      }
+
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const currentPassword =
+        typeof body.currentPassword === "string" ? body.currentPassword.trim() : "";
+      const newPassword = typeof body.newPassword === "string" ? body.newPassword.trim() : "";
+
+      if (newPassword.length < 6 || newPassword.length > 128) {
+        return res.status(400).json({
+          error: "La nueva clave debe tener entre 6 y 128 caracteres.",
+        });
+      }
+
+      const stored = await getStoredAdminCreds();
+      if (stored) {
+        const currentHash = derivePbkdf2Sha256Hex(currentPassword, stored.saltHex);
+        if (!constantTimeEqualSecret(currentHash, stored.hashHex)) {
+          return res.status(401).json({
+            error: "La clave actual de Administrador PIP es incorrecta.",
+          });
+        }
+      }
+
+      const saltHex = crypto.randomBytes(16).toString("hex");
+      const hashHex = derivePbkdf2Sha256Hex(newPassword, saltHex);
+      cachedAdminCreds = { hashHex, saltHex };
+
+      const persisted = await persistAdminCredsToFirestore(hashHex, saltHex);
+      return res.json({
+        ok: true,
+        persisted,
+        adminPassHash: hashHex,
+        adminPassSalt: saltHex,
+      });
+    } catch (err) {
+      console.error("Error in /api/auth/admin-change-password:", err);
+      return res.status(500).json({
+        error: "No se pudo actualizar la clave de Administrador PIP.",
+      });
+    }
+  }
+);
 
 function cleanBoundedString(val: unknown, maxLen: number): string {
   if (typeof val !== "string") return "";
@@ -237,7 +640,7 @@ function getGeminiClient(): GoogleGenAI | null {
 // =========================================================================
 app.post(
   "/api/ai/generate-objectives",
-  requireFirebaseAuth,
+  requireAppAuth,
   aiRateLimiter,
   async (req: AuthenticatedRequest, res: Response) => {
     try {
@@ -344,7 +747,7 @@ Responde únicamente con el texto del objetivo, sin comillas, sin introducciones
 // =========================================================================
 app.post(
   "/api/ai/generate-balance",
-  requireFirebaseAuth,
+  requireAppAuth,
   aiRateLimiter,
   async (req: AuthenticatedRequest, res: Response) => {
     try {

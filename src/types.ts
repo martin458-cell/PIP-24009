@@ -319,13 +319,15 @@ export interface AuthUser {
   grado?: string;
   seccion?: string;
   isEducacionFisica?: boolean;
-  authMethod: "google" | "dni_transicion";
+  authMethod: "admin_clave" | "dni_transicion" | "google";
   loginAt: string;
 }
 
 export interface SecurityConfig {
   id: string; // 'seguridad'
   adminEmail: string;
+  adminPassHash?: string; // Salted PBKDF2-SHA256 hash (never plaintext)
+  adminPassSalt?: string;
   sessionTimeoutMinutes: number; // Inactivity auto-logout (default: 30 min, 0 = disabled)
   requireSecondaryPinForArchiveUnlock: boolean;
   secondaryPinHash?: string; // Salted PBKDF2-SHA256 hash (never plaintext)

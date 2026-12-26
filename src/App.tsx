@@ -1,5 +1,4 @@
-import { useState, useEffect, useRef, useMemo } from "react";
-import { User as FirebaseUser } from "firebase/auth";
+import { useState, useEffect, useMemo } from "react";
 import {
   Docente,
   RegistroAip,
@@ -21,10 +20,8 @@ import {
   DEFAULT_GESTION_ACTIVA,
   DEFAULT_SECURITY_CONFIG,
   LEGACY_ARCHIVE_YEAR,
-  auth,
-  onAuthStateChanged,
   signOutFirebase,
-  resolveFirebaseAuthorization,
+  clearServerSessionToken,
   testConnection,
   subscribeDocentes,
   subscribeOwnDocente,
@@ -175,20 +172,9 @@ export default function App() {
     type: "success" | "info" | "error";
   } | null>(null);
 
-  // Cryptographically Verified Authentication State (in-memory only — NEVER localStorage)
-  const [googleUser, setGoogleUser] = useState<AuthUser | null>(null);
-  const [transitionUser, setTransitionUser] = useState<AuthUser | null>(null);
-  const currentUser = googleUser ?? transitionUser;
-  const [isCheckingAuth, setIsCheckingAuth] = useState<boolean>(true);
-  const [pendingFirebaseUser, setPendingFirebaseUser] = useState<FirebaseUser | null>(null);
-  const [authRejectionReason, setAuthRejectionReason] = useState<string | null>(null);
-  const [canRequestAccess, setCanRequestAccess] = useState<boolean>(false);
-  const [authRetryNonce, setAuthRetryNonce] = useState<number>(0);
-
+  // In-memory Institutional Authentication State (NEVER localStorage)
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [securityConfig, setSecurityConfig] = useState<SecurityConfig>(DEFAULT_SECURITY_CONFIG);
-
-  // Track which UID already logged LOGIN_SUCCESS in this session
-  const loggedLoginUidRef = useRef<string | null>(null);
 
   // Custom Confirmation Modal state
   const [confirmConfig, setConfirmConfig] = useState<{
@@ -236,76 +222,7 @@ export default function App() {
     return archivedInConfig;
   }, [gestionesMap, gestionActiva.aniosArchivados, selectedYear, currentUser?.role]);
 
-  // 1. Firebase Auth State Listener (Single Source of Truth)
-  useEffect(() => {
-    let isCancelled = false;
-
-    const unsubscribeAuth = onAuthStateChanged(auth, async (fbUser) => {
-      if (!fbUser) {
-        if (isCancelled) return;
-        loggedLoginUidRef.current = null;
-        setGoogleUser(null);
-        setPendingFirebaseUser(null);
-        setAuthRejectionReason(null);
-        setCanRequestAccess(false);
-        setIsCheckingAuth(false);
-        return;
-      }
-
-      setIsCheckingAuth(true);
-      try {
-        const res = await resolveFirebaseAuthorization(fbUser, DEFAULT_ACTIVE_YEAR);
-        if (isCancelled) return;
-
-        if (res.isAuthorized && res.authUser) {
-          setTransitionUser(null);
-          setGoogleUser(res.authUser);
-          setPendingFirebaseUser(null);
-          setAuthRejectionReason(null);
-          setCanRequestAccess(false);
-          if (res.authUser.role === "docente") {
-            setActiveTab((prev) =>
-              ["trayectoria", "aip", "biblioteca", "calendario"].includes(prev) ? prev : "trayectoria"
-            );
-          }
-
-          if (loggedLoginUidRef.current !== res.authUser.uid) {
-            loggedLoginUidRef.current = res.authUser.uid;
-            void recordAuditEvent({
-              eventType: "LOGIN_SUCCESS",
-              actorRole: res.authUser.role,
-              targetPath: "auth/google",
-              details: `Inicio de sesión verificado con Google (${res.authUser.role}).`,
-              anioGestion: DEFAULT_ACTIVE_YEAR
-            });
-          }
-        } else {
-          setGoogleUser(null);
-          setPendingFirebaseUser(fbUser);
-          setAuthRejectionReason(
-            res.rejectionReason || "Esta cuenta de Google no está autorizada en el portal institucional."
-          );
-          setCanRequestAccess(Boolean(res.canRequestAccess));
-        }
-      } catch (err) {
-        if (isCancelled) return;
-        console.error("Error verificando autorización:", err);
-        setGoogleUser(null);
-        setPendingFirebaseUser(fbUser);
-        setAuthRejectionReason("No se pudo verificar la autorización en Firebase. Intente nuevamente.");
-        setCanRequestAccess(false);
-      } finally {
-        if (!isCancelled) {
-          setIsCheckingAuth(false);
-        }
-      }
-    });
-
-    return () => {
-      isCancelled = true;
-      unsubscribeAuth();
-    };
-  }, [authRetryNonce]);
+  // 1. Direct password / DNI session ready without mandatory email verification
 
   // 2. Global Authenticated Subscriptions (Gestión Activa, Gestiones, Libros Stock, Security Config)
   useEffect(() => {
@@ -505,8 +422,8 @@ export default function App() {
       } catch {
         // ignore
       }
-      setGoogleUser(null);
-      setTransitionUser(null);
+      clearServerSessionToken();
+      setCurrentUser(null);
       showToast(`Sesión cerrada automáticamente por ${timeoutMin} min de inactividad.`, "info");
     };
 
@@ -804,28 +721,38 @@ export default function App() {
     } catch (e) {
       console.warn("Error signing out:", e);
     }
-    loggedLoginUidRef.current = null;
-    setGoogleUser(null);
-    setTransitionUser(null);
+    clearServerSessionToken();
+    setCurrentUser(null);
     showToast("Sesión institucional finalizada.", "info");
   };
 
-  // Strictly enforce verified Firebase Auth (or temporary transition teacher session until Jan 15, 2027)
+  // Direct institutional login (Admin PIP password or Docente DNI + Celular — no email validation)
   if (!currentUser) {
     return (
       <LoginScreen
-        isCheckingAuth={isCheckingAuth}
-        pendingFirebaseUser={pendingFirebaseUser}
-        rejectionReason={authRejectionReason}
-        canRequestAccess={canRequestAccess}
         activeYear={gestionActiva.anioActivo}
-        gestionActiva={gestionActiva}
-        onRetryVerification={() => setAuthRetryNonce((n) => n + 1)}
-        onTransitionLoginSuccess={(authUser) => {
-          setTransitionUser(authUser);
+        onLoginSuccess={(authUser) => {
+          setCurrentUser(authUser);
           setSelectedYear(gestionActiva.anioActivo);
-          setActiveTab("trayectoria");
-          showToast(`Bienvenido(a), ${authUser.displayName}. Acceso temporal docente activado.`, "success");
+          setActiveTab(authUser.role === "docente" ? "trayectoria" : "dashboard");
+          void recordAuditEvent({
+            eventType: "LOGIN_SUCCESS",
+            actorRole: authUser.role,
+            actorUid: authUser.uid,
+            actorEmail: authUser.email || `${authUser.uid}@iepm24009.local`,
+            targetPath: authUser.authMethod === "admin_clave" ? "auth/admin_clave" : "auth/dni",
+            details:
+              authUser.role === "admin"
+                ? "Inicio de sesión de Administrador PIP con clave personal."
+                : `Inicio de sesión docente (${authUser.displayName}, DNI ${authUser.dni || ""}).`,
+            anioGestion: gestionActiva.anioActivo
+          });
+          showToast(
+            authUser.role === "admin"
+              ? `Bienvenido, ${authUser.displayName}. Modo Administrador PIP activo.`
+              : `Bienvenido(a), ${authUser.displayName}.`,
+            "success"
+          );
         }}
       />
     );
@@ -953,20 +880,6 @@ export default function App() {
 
         {/* Right Main Content Stage */}
         <main className="flex-1 min-w-0 space-y-6">
-          {/* Temporary Transition Reminder Banner for Teachers using DNI + Celular */}
-          {currentUser.authMethod === "dni_transicion" && (
-            <div className="bg-indigo-50 border border-indigo-200 rounded-2xl px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-2xs">
-              <div className="flex items-start sm:items-center gap-2.5">
-                <ShieldCheck className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5 sm:mt-0" />
-                <p className="text-xs text-indigo-950 leading-relaxed">
-                  <span className="font-extrabold">Ingreso temporal por DNI y Celular</span> (vigente hasta el{" "}
-                  <span className="font-mono font-bold">{gestionActiva.transicionDniHasta || "2027-01-15"}</span>).
-                  Coordine con el Administrador PIP para capacitarse y autorizar su correo Google antes de esa fecha.
-                </p>
-              </div>
-            </div>
-          )}
-
           {/* Unmistakable Historical Archive Banner whenever viewing 2026 or any read-only year */}
           {(isReadOnlyYear || selectedYear === LEGACY_ARCHIVE_YEAR) && (
             <div className="bg-amber-50 border-2 border-amber-300 rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">

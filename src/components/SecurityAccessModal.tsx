@@ -29,7 +29,6 @@ import {
 } from "../types";
 import {
   saveSecurityConfigToFirebase,
-  saveGestionActivaToFirebase,
   subscribeAccesosAutorizados,
   saveAccesoAutorizado,
   deleteAccesoAutorizado,
@@ -39,10 +38,9 @@ import {
   subscribeAuditLogs,
   syncDocenteAccessRecord,
   recordAuditEvent,
-  isTransitionLoginCurrentlyActive,
+  changeAdminPassword,
   DEFAULT_ADMIN_EMAIL,
-  DEFAULT_GESTION_ACTIVA,
-  DEFAULT_TRANSICION_DNI_HASTA
+  DEFAULT_GESTION_ACTIVA
 } from "../firebase";
 import { hashSecretPBKDF2, isValidEmailFormat, normalizeEmailKey } from "../utils/security";
 
@@ -69,7 +67,7 @@ export default function SecurityAccessModal({
   docentes = [],
   selectedYear
 }: SecurityAccessModalProps) {
-  const [activeTab, setActiveTab] = useState<"accesos" | "politicas" | "auditoria">("accesos");
+  const [activeTab, setActiveTab] = useState<"politicas" | "auditoria" | "accesos">("politicas");
   const [accesos, setAccesos] = useState<AccesoAutorizado[]>([]);
   const [solicitudes, setSolicitudes] = useState<SolicitudAcceso[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
@@ -81,6 +79,12 @@ export default function SecurityAccessModal({
   const [newNombre, setNewNombre] = useState("");
   const [newIsEf, setNewIsEf] = useState(false);
 
+  // Admin password rotation state
+  const [currentAdminPass, setCurrentAdminPass] = useState("");
+  const [newAdminPass, setNewAdminPass] = useState("");
+  const [confirmAdminPass, setConfirmAdminPass] = useState("");
+  const [isChangingAdminPass, setIsChangingAdminPass] = useState(false);
+
   // Policies tab state
   const [sessionTimeoutMinutes, setSessionTimeoutMinutes] = useState<number>(
     securityConfig.sessionTimeoutMinutes ?? 30
@@ -90,14 +94,6 @@ export default function SecurityAccessModal({
   );
   const [newSecondaryPin, setNewSecondaryPin] = useState("");
   const [confirmSecondaryPin, setConfirmSecondaryPin] = useState("");
-
-  // Temporary Teacher DNI+Celular Transition state
-  const [transicionHabilitada, setTransicionHabilitada] = useState<boolean>(
-    gestionActiva.transicionDniHabilitada !== false
-  );
-  const [transicionHasta, setTransicionHasta] = useState<string>(
-    gestionActiva.transicionDniHasta || DEFAULT_TRANSICION_DNI_HASTA
-  );
 
   const [statusMessage, setStatusMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -112,8 +108,9 @@ export default function SecurityAccessModal({
       setRequirePinForArchive(Boolean(securityConfig.requireSecondaryPinForArchiveUnlock));
       setNewSecondaryPin("");
       setConfirmSecondaryPin("");
-      setTransicionHabilitada(gestionActiva.transicionDniHabilitada !== false);
-      setTransicionHasta(gestionActiva.transicionDniHasta || DEFAULT_TRANSICION_DNI_HASTA);
+      setCurrentAdminPass("");
+      setNewAdminPass("");
+      setConfirmAdminPass("");
       setStatusMessage(null);
     }
   }, [isOpen, securityConfig, gestionActiva]);
@@ -358,27 +355,11 @@ export default function SecurityAccessModal({
       await saveSecurityConfigToFirebase(updated);
       onUpdateSecurityConfig(updated);
 
-      // Persist temporary DNI+Celular transition setting in gestion_activa
-      const boundedHasta =
-        transicionHasta && /^\d{4}-\d{2}-\d{2}$/.test(transicionHasta) && transicionHasta <= DEFAULT_TRANSICION_DNI_HASTA
-          ? transicionHasta
-          : DEFAULT_TRANSICION_DNI_HASTA;
-      const updatedGestion: GestionActivaConfig = {
-        ...gestionActiva,
-        transicionDniHabilitada: transicionHabilitada,
-        transicionDniHasta: boundedHasta,
-        updatedAt: new Date().toISOString()
-      };
-      await saveGestionActivaToFirebase(updatedGestion);
-      if (onUpdateGestionActiva) {
-        onUpdateGestionActiva(updatedGestion);
-      }
-
       await recordAuditEvent({
         eventType: "SECURITY_CONFIG_UPDATED",
         actorRole: currentUser?.role || "admin",
         targetPath: "configuracion_sistema/seguridad",
-        details: `Políticas actualizadas (inactividad: ${sessionTimeoutMinutes} min, PIN archivo: ${requirePinForArchive ? "sí" : "no"}, transición DNI: ${transicionHabilitada ? `activa hasta ${boundedHasta}` : "desactivada"}${newSecondaryPin.trim() ? ", PIN rotado con hash PBKDF2" : ""})`,
+        details: `Políticas actualizadas (inactividad: ${sessionTimeoutMinutes} min, PIN archivo: ${requirePinForArchive ? "sí" : "no"}${newSecondaryPin.trim() ? ", PIN rotado con hash PBKDF2" : ""})`,
         anioGestion: selectedYear
       });
 
@@ -386,7 +367,7 @@ export default function SecurityAccessModal({
       setConfirmSecondaryPin("");
       setStatusMessage({
         type: "success",
-        text: "Políticas de seguridad y acceso temporal docente actualizados correctamente."
+        text: "Políticas de seguridad actualizadas correctamente."
       });
     } catch {
       setStatusMessage({ type: "error", text: "Error al guardar la configuración de seguridad." });
@@ -395,45 +376,58 @@ export default function SecurityAccessModal({
     }
   };
 
-  const handleQuickToggleTransicion = async () => {
-    setIsSaving(true);
+  const handleChangeAdminPassword = async () => {
     setStatusMessage(null);
+    if (!currentAdminPass.trim()) {
+      setStatusMessage({ type: "error", text: "Ingrese su clave actual de Administrador PIP." });
+      return;
+    }
+    if (newAdminPass.trim().length < 6) {
+      setStatusMessage({
+        type: "error",
+        text: "La nueva clave de Administrador PIP debe tener al menos 6 caracteres."
+      });
+      return;
+    }
+    if (newAdminPass.trim() !== confirmAdminPass.trim()) {
+      setStatusMessage({ type: "error", text: "La confirmación de la nueva clave no coincide." });
+      return;
+    }
+
+    setIsChangingAdminPass(true);
     try {
-      const nextEnabled = !transicionHabilitada;
-      const boundedHasta =
-        transicionHasta && /^\d{4}-\d{2}-\d{2}$/.test(transicionHasta) && transicionHasta <= DEFAULT_TRANSICION_DNI_HASTA
-          ? transicionHasta
-          : DEFAULT_TRANSICION_DNI_HASTA;
-      const updatedGestion: GestionActivaConfig = {
-        ...gestionActiva,
-        transicionDniHabilitada: nextEnabled,
-        transicionDniHasta: boundedHasta,
-        updatedAt: new Date().toISOString()
-      };
-      await saveGestionActivaToFirebase(updatedGestion);
-      setTransicionHabilitada(nextEnabled);
-      if (onUpdateGestionActiva) {
-        onUpdateGestionActiva(updatedGestion);
+      const res = await changeAdminPassword(currentAdminPass, newAdminPass);
+      if (!res.ok) {
+        setStatusMessage({ type: "error", text: res.error || "No se pudo cambiar la clave." });
+        return;
       }
+
+      if (res.adminPassHash && res.adminPassSalt) {
+        onUpdateSecurityConfig({
+          ...securityConfig,
+          adminPassHash: res.adminPassHash,
+          adminPassSalt: res.adminPassSalt,
+          updatedAt: new Date().toISOString()
+        });
+      }
+
       await recordAuditEvent({
         eventType: "SECURITY_CONFIG_UPDATED",
         actorRole: currentUser?.role || "admin",
-        targetPath: "configuracion_sistema/gestion_activa",
-        details: nextEnabled
-          ? `Reactivado acceso temporal docente DNI+Celular hasta ${boundedHasta}.`
-          : "Desactivado acceso temporal docente DNI+Celular. Solo ingreso por Google autorizado.",
+        targetPath: "configuracion_sistema/seguridad",
+        details: "Clave de acceso del Administrador PIP actualizada con cifrado PBKDF2-SHA256.",
         anioGestion: selectedYear
       });
+
+      setCurrentAdminPass("");
+      setNewAdminPass("");
+      setConfirmAdminPass("");
       setStatusMessage({
         type: "success",
-        text: nextEnabled
-          ? `Acceso temporal con DNI y celular activado hasta el ${boundedHasta}.`
-          : "Acceso temporal con DNI desactivado inmediatamente. Ahora todos los docentes ingresan solo con Google."
+        text: "Clave de Administrador PIP actualizada correctamente."
       });
-    } catch {
-      setStatusMessage({ type: "error", text: "No se pudo cambiar el modo de transición docente." });
     } finally {
-      setIsSaving(false);
+      setIsChangingAdminPass(false);
     }
   };
 
@@ -472,24 +466,6 @@ export default function SecurityAccessModal({
         <div className="px-4 sm:px-5 pt-3 bg-slate-50 border-b border-slate-200 flex items-center gap-2 overflow-x-auto shrink-0">
           <button
             type="button"
-            onClick={() => setActiveTab("accesos")}
-            className={`px-3.5 py-2 rounded-t-xl text-xs font-bold flex items-center gap-1.5 border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
-              activeTab === "accesos"
-                ? "border-red-600 text-slate-900 bg-white"
-                : "border-transparent text-slate-500 hover:text-slate-800"
-            }`}
-          >
-            <Users className="w-3.5 h-3.5" />
-            <span>Accesos Autorizados</span>
-            {pendingSolicitudes.length > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-mono">
-                {pendingSolicitudes.length}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
             onClick={() => setActiveTab("politicas")}
             className={`px-3.5 py-2 rounded-t-xl text-xs font-bold flex items-center gap-1.5 border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
               activeTab === "politicas"
@@ -498,7 +474,7 @@ export default function SecurityAccessModal({
             }`}
           >
             <Lock className="w-3.5 h-3.5" />
-            <span>Políticas y Cifrado</span>
+            <span>Clave y Políticas</span>
           </button>
 
           <button
@@ -512,6 +488,19 @@ export default function SecurityAccessModal({
           >
             <History className="w-3.5 h-3.5" />
             <span>Bitácora de Auditoría ({auditLogs.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("accesos")}
+            className={`px-3.5 py-2 rounded-t-xl text-xs font-bold flex items-center gap-1.5 border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
+              activeTab === "accesos"
+                ? "border-red-600 text-slate-900 bg-white"
+                : "border-transparent text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>Directorio de Correos (Opcional)</span>
           </button>
         </div>
 
@@ -793,82 +782,77 @@ export default function SecurityAccessModal({
             </>
           ) : activeTab === "politicas" ? (
             <form onSubmit={handleSavePolicies} className="space-y-4">
-              {/* Temporary Teacher DNI + Celular Transition Mode */}
-              <div className="p-4 rounded-xl bg-amber-50/80 border border-amber-200 space-y-3">
+              {/* Admin PIP Password Rotation Card */}
+              <div className="p-4 rounded-xl bg-red-50/70 border border-red-200 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <Smartphone className="w-4 h-4 text-amber-700" />
-                    <h3 className="text-xs font-black uppercase tracking-wider text-amber-950">
-                      Periodo de Transición Docente (DNI + Celular)
+                    <Key className="w-4 h-4 text-red-700" />
+                    <h3 className="text-xs font-black uppercase tracking-wider text-red-950">
+                      Cambiar Clave de Acceso del Administrador PIP
                     </h3>
                   </div>
-                  <span
-                    className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full ${
-                      isTransitionLoginCurrentlyActive({
-                        ...gestionActiva,
-                        transicionDniHabilitada: transicionHabilitada,
-                        transicionDniHasta: transicionHasta
-                      })
-                        ? "bg-amber-200 text-amber-950"
-                        : "bg-slate-200 text-slate-700"
-                    }`}
-                  >
-                    {isTransitionLoginCurrentlyActive({
-                      ...gestionActiva,
-                      transicionDniHabilitada: transicionHabilitada,
-                      transicionDniHasta: transicionHasta
-                    })
-                      ? `ACTIVO HASTA ${transicionHasta}`
-                      : "SOLO GOOGLE"}
+                  <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                    Cifrado PBKDF2-SHA256
                   </span>
                 </div>
 
-                <p className="text-xs text-amber-900 leading-relaxed">
-                  Permite a los docentes ingresar temporalmente con su <strong>DNI y número de celular</strong> mientras culmina la capacitación y autorización de sus correos Google. El Administrador y Directivos siempre ingresan únicamente con Google.
+                <p className="text-xs text-slate-700 leading-relaxed">
+                  El acceso de Administrador PIP funciona directamente con su clave personal (sin validación por correo). Puede cambiarla aquí cuando lo necesite.
                 </p>
 
-                <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pt-1">
-                  <div className="space-y-2">
-                    <label className="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={transicionHabilitada}
-                        onChange={(e) => setTransicionHabilitada(e.target.checked)}
-                        className="rounded border-amber-400"
-                      />
-                      <span>Habilitar acceso temporal con DNI y Celular para docentes</span>
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <label className="text-[11px] font-bold text-slate-700">
-                        Fecha límite automática (máx. 15/01/2027):
-                      </label>
-                      <input
-                        type="date"
-                        value={transicionHasta}
-                        min="2026-12-24"
-                        max={DEFAULT_TRANSICION_DNI_HASTA}
-                        onChange={(e) => setTransicionHasta(e.target.value)}
-                        className="px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-xs font-mono text-slate-800 focus:outline-hidden focus:border-red-500"
-                      />
-                    </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-700">Clave actual</label>
+                    <input
+                      type="password"
+                      value={currentAdminPass}
+                      onChange={(e) => setCurrentAdminPass(e.target.value)}
+                      placeholder="••••••"
+                      autoComplete="current-password"
+                      className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs font-mono focus:outline-hidden focus:border-red-500"
+                    />
                   </div>
-
-                  <button
-                    type="button"
-                    onClick={handleQuickToggleTransicion}
-                    disabled={isSaving}
-                    className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition-colors cursor-pointer shrink-0 disabled:opacity-50 ${
-                      transicionHabilitada
-                        ? "bg-slate-900 hover:bg-slate-800 text-white"
-                        : "bg-amber-600 hover:bg-amber-700 text-white"
-                    }`}
-                  >
-                    {transicionHabilitada ? "Cerrar transición ahora (Solo Google)" : "Reactivar transición DNI"}
-                  </button>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-700">Nueva clave (mín. 6)</label>
+                    <input
+                      type="password"
+                      value={newAdminPass}
+                      onChange={(e) => setNewAdminPass(e.target.value)}
+                      placeholder="••••••"
+                      autoComplete="new-password"
+                      className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs font-mono focus:outline-hidden focus:border-red-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-700">Confirmar nueva clave</label>
+                    <input
+                      type="password"
+                      value={confirmAdminPass}
+                      onChange={(e) => setConfirmAdminPass(e.target.value)}
+                      placeholder="••••••"
+                      autoComplete="new-password"
+                      className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs font-mono focus:outline-hidden focus:border-red-500"
+                    />
+                  </div>
                 </div>
 
-                <p className="text-[11px] text-amber-800">
-                  Cierre automático en servidor: pasada la quincena de enero (15/01/2027) o al desactivar este control, las reglas de Firebase bloquean el ingreso por DNI automáticamente.
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={handleChangeAdminPassword}
+                    disabled={isChangingAdminPass}
+                    className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {isChangingAdminPass ? "Actualizando..." : "Actualizar Clave de Administrador"}
+                  </button>
+                </div>
+              </div>
+
+              {/* Teacher Direct Login Info */}
+              <div className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200 flex items-start gap-2.5">
+                <Smartphone className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
+                <p className="text-xs text-blue-950 leading-relaxed">
+                  <strong>Ingreso de docentes:</strong> habilitado directamente con su <strong>DNI (8 dígitos) y número de celular (9 dígitos)</strong> registrados en el padrón docente, sin necesidad de validación por correo.
                 </p>
               </div>
 

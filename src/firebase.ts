@@ -186,20 +186,264 @@ export function isEducacionFisicaEspecialidad(especialidad?: string): boolean {
   return /educaci[oó]n\s*f[ií]sica/i.test(especialidad || '');
 }
 
+// In-memory session credentials (NEVER stored in localStorage or sessionStorage)
+let serverSessionToken: string | null = null;
+let activeSessionActor: { uid: string; email: string } | null = null;
+
+export function setActiveSessionContext(user: AuthUser | null, bearerToken?: string | null): void {
+  if (!user) {
+    serverSessionToken = null;
+    activeSessionActor = null;
+    return;
+  }
+  activeSessionActor = {
+    uid: user.uid,
+    email: user.email || `${user.uid}@iepm24009.local`
+  };
+  if (typeof bearerToken === 'string' && bearerToken.trim()) {
+    serverSessionToken = bearerToken.trim();
+  }
+}
+
+export function clearServerSessionToken(): void {
+  serverSessionToken = null;
+  activeSessionActor = null;
+}
+
 /**
- * Returns Authorization Bearer header with the signed-in user's fresh Firebase ID Token
- * for authenticating requests to Express backend routes (/api/ai/*).
+ * Returns Authorization Bearer header with the active in-memory server session token
+ * (or Firebase ID Token if present) for authenticating Express backend routes (/api/ai/*).
  */
 export async function getAuthBearerHeaders(): Promise<Record<string, string>> {
-  const user = auth.currentUser;
-  if (!user) {
-    throw new Error('Sesión expirada. Vuelva a iniciar sesión con Google.');
+  if (serverSessionToken) {
+    return {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${serverSessionToken}`
+    };
   }
-  const token = await user.getIdToken();
+  const user = auth.currentUser;
+  if (user) {
+    const token = await user.getIdToken();
+    return {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`
+    };
+  }
+  throw new Error('Sesión expirada. Vuelva a iniciar sesión.');
+}
+
+// =========================================================================
+// Server-Verified Admin Passcode Auth (Zero Email / Google Requirement)
+// =========================================================================
+export interface AdminAuthStatus {
+  configured: boolean;
+  mode: 'env' | 'stored' | 'unconfigured';
+}
+
+function buildAdminAuthUser(): AuthUser {
   return {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${token}`
+    uid: 'admin_pip',
+    email: DEFAULT_ADMIN_EMAIL,
+    displayName: 'Prof. Martin Herick Cahuana Mendoza',
+    photoURL: null,
+    role: 'admin',
+    cargo: 'Profesor de Innovación Pedagógica - PIP / Administrador',
+    especialidad: 'Profesor de Innovación Pedagógica - PIP',
+    authMethod: 'admin_clave',
+    loginAt: new Date().toISOString()
   };
+}
+
+export async function getAdminAuthStatus(): Promise<AdminAuthStatus> {
+  try {
+    const resp = await fetch('/api/auth/admin-status', { method: 'GET' });
+    if (resp.ok) {
+      const data = (await resp.json()) as Partial<AdminAuthStatus>;
+      if (data.configured && (data.mode === 'env' || data.mode === 'stored')) {
+        return { configured: true, mode: data.mode };
+      }
+    }
+  } catch {
+    // Fallback check against Firestore config doc
+  }
+
+  try {
+    const snap = await getDoc(doc(db, CONFIG_COLL, SECURITY_DOC_ID));
+    if (snap.exists()) {
+      const raw = snap.data() as Partial<SecurityConfig>;
+      if (raw.adminPassHash && raw.adminPassSalt) {
+        return { configured: true, mode: 'stored' };
+      }
+    }
+  } catch {
+    // Ignore read error and let UI prompt setup/retry
+  }
+
+  return { configured: false, mode: 'unconfigured' };
+}
+
+export async function setupInitialAdminPassword(password: string): Promise<AuthResolutionResult> {
+  const cleanPass = (password || '').trim();
+  if (cleanPass.length < 6) {
+    return {
+      isAuthorized: false,
+      rejectionReason: 'La clave de Administrador PIP debe tener al menos 6 caracteres.'
+    };
+  }
+
+  try {
+    const resp = await fetch('/api/auth/admin-setup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: cleanPass })
+    });
+    const data = (await resp.json().catch(() => ({}))) as {
+      token?: string;
+      persisted?: boolean;
+      adminPassHash?: string;
+      adminPassSalt?: string;
+      error?: string;
+    };
+
+    if (!resp.ok || !data.token) {
+      return {
+        isAuthorized: false,
+        rejectionReason: data.error || 'No se pudo configurar la clave de Administrador PIP.'
+      };
+    }
+
+    // Ensure PBKDF2 hash & salt are persisted in Firestore if server REST write did not persist
+    if (!data.persisted && data.adminPassHash && data.adminPassSalt) {
+      try {
+        const snap = await getDoc(doc(db, CONFIG_COLL, SECURITY_DOC_ID));
+        const existing = snap.exists() ? (snap.data() as Partial<SecurityConfig>) : {};
+        await saveSecurityConfigToFirebase({
+          ...DEFAULT_SECURITY_CONFIG,
+          ...existing,
+          id: 'seguridad',
+          adminEmail: existing.adminEmail || DEFAULT_ADMIN_EMAIL,
+          adminPassHash: data.adminPassHash,
+          adminPassSalt: data.adminPassSalt,
+          updatedAt: new Date().toISOString()
+        });
+      } catch (e) {
+        console.warn('Could not mirror admin hash to Firestore:', e);
+      }
+    }
+
+    const authUser = buildAdminAuthUser();
+    setActiveSessionContext(authUser, data.token);
+    return {
+      isAuthorized: true,
+      authUser
+    };
+  } catch {
+    return {
+      isAuthorized: false,
+      rejectionReason: 'Error de conexión con el servidor al configurar la clave de Administrador.'
+    };
+  }
+}
+
+export async function authenticateAdminWithPassword(password: string): Promise<AuthResolutionResult> {
+  const cleanPass = (password || '').trim();
+  if (!cleanPass) {
+    return {
+      isAuthorized: false,
+      rejectionReason: 'Ingrese su clave de Administrador PIP.'
+    };
+  }
+
+  try {
+    const resp = await fetch('/api/auth/admin-login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: cleanPass })
+    });
+    const data = (await resp.json().catch(() => ({}))) as {
+      token?: string;
+      error?: string;
+    };
+
+    if (!resp.ok || !data.token) {
+      return {
+        isAuthorized: false,
+        rejectionReason: data.error || 'Clave de Administrador PIP incorrecta.'
+      };
+    }
+
+    const authUser = buildAdminAuthUser();
+    setActiveSessionContext(authUser, data.token);
+    return {
+      isAuthorized: true,
+      authUser
+    };
+  } catch {
+    return {
+      isAuthorized: false,
+      rejectionReason: 'No se pudo conectar con el servidor para verificar su clave. Intente nuevamente.'
+    };
+  }
+}
+
+export async function changeAdminPassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<{ ok: boolean; error?: string; adminPassHash?: string; adminPassSalt?: string }> {
+  try {
+    const headers = await getAuthBearerHeaders();
+    const resp = await fetch('/api/auth/admin-change-password', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        currentPassword: currentPassword.trim(),
+        newPassword: newPassword.trim()
+      })
+    });
+    const data = (await resp.json().catch(() => ({}))) as {
+      ok?: boolean;
+      persisted?: boolean;
+      adminPassHash?: string;
+      adminPassSalt?: string;
+      error?: string;
+    };
+
+    if (!resp.ok || !data.ok) {
+      return {
+        ok: false,
+        error: data.error || 'No se pudo actualizar la clave de Administrador PIP.'
+      };
+    }
+
+    if (!data.persisted && data.adminPassHash && data.adminPassSalt) {
+      try {
+        const snap = await getDoc(doc(db, CONFIG_COLL, SECURITY_DOC_ID));
+        const existing = snap.exists() ? (snap.data() as Partial<SecurityConfig>) : {};
+        await saveSecurityConfigToFirebase({
+          ...DEFAULT_SECURITY_CONFIG,
+          ...existing,
+          id: 'seguridad',
+          adminEmail: existing.adminEmail || DEFAULT_ADMIN_EMAIL,
+          adminPassHash: data.adminPassHash,
+          adminPassSalt: data.adminPassSalt,
+          updatedAt: new Date().toISOString()
+        });
+      } catch (e) {
+        console.warn('Could not mirror rotated admin hash to Firestore:', e);
+      }
+    }
+
+    return {
+      ok: true,
+      adminPassHash: data.adminPassHash,
+      adminPassSalt: data.adminPassSalt
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Error de red al cambiar la clave.'
+    };
+  }
 }
 
 // =========================================================================
@@ -453,15 +697,6 @@ export async function authenticateDocenteWithDniCelular(
     };
   }
 
-  const gestionCfg = await getGestionActivaOnce();
-  if (!isTransitionLoginCurrentlyActive(gestionCfg)) {
-    return {
-      isAuthorized: false,
-      rejectionReason:
-        'El periodo temporal de ingreso por DNI y celular ha finalizado. Ingrese con su correo Google autorizado.'
-    };
-  }
-
   try {
     let docenteRecord: Docente | null = null;
 
@@ -475,7 +710,7 @@ export async function authenticateDocenteWithDniCelular(
       // Continue to 2026 fallback
     }
 
-    // 2. Fallback to 2026 directory for existing teachers not yet migrated into 2027
+    // 2. Fallback to 2026 directory for existing teachers not yet copied into 2027
     if (!docenteRecord && targetYear !== LEGACY_ARCHIVE_YEAR) {
       const legacySnap = await getDoc(doc(db, getYearCollectionPath('docentes', LEGACY_ARCHIVE_YEAR), dni));
       if (legacySnap.exists()) {
@@ -498,31 +733,43 @@ export async function authenticateDocenteWithDniCelular(
       };
     }
 
+    const normalizedCorreo = docenteRecord.correo ? normalizeEmailKey(docenteRecord.correo) : '';
+    if (normalizedCorreo === DEFAULT_ADMIN_EMAIL.toLowerCase()) {
+      return {
+        isAuthorized: false,
+        rejectionReason:
+          'Sus datos corresponden al Administrador PIP. Ingrese por la pestaña "Administrador PIP" con su clave de administrador para acceder con control total.'
+      };
+    }
+
     const isEf = isEducacionFisicaEspecialidad(docenteRecord.especialidad);
+    const authUser: AuthUser = {
+      uid: `dni_${docenteRecord.dni}`,
+      email: docenteRecord.correo ? normalizeEmailKey(docenteRecord.correo) : null,
+      displayName: docenteRecord.apellidosNombres,
+      photoURL: null,
+      role: 'docente',
+      dni: docenteRecord.dni,
+      cargo: `Docente (${docenteRecord.grado} "${docenteRecord.seccion}")`,
+      especialidad: docenteRecord.especialidad || (isEf ? 'Educación Física' : 'Educación Primaria'),
+      grado: docenteRecord.grado,
+      seccion: docenteRecord.seccion,
+      isEducacionFisica: isEf,
+      authMethod: 'dni_transicion',
+      loginAt: new Date().toISOString()
+    };
+    setActiveSessionContext(authUser);
+
     return {
       isAuthorized: true,
-      authUser: {
-        uid: `dni_${docenteRecord.dni}`,
-        email: docenteRecord.correo ? normalizeEmailKey(docenteRecord.correo) : null,
-        displayName: docenteRecord.apellidosNombres,
-        photoURL: null,
-        role: 'docente',
-        dni: docenteRecord.dni,
-        cargo: `Docente (${docenteRecord.grado} "${docenteRecord.seccion}")`,
-        especialidad: docenteRecord.especialidad || (isEf ? 'Educación Física' : 'Educación Primaria'),
-        grado: docenteRecord.grado,
-        seccion: docenteRecord.seccion,
-        isEducacionFisica: isEf,
-        authMethod: 'dni_transicion',
-        loginAt: new Date().toISOString()
-      }
+      authUser
     };
   } catch (err) {
-    console.error('Error verifying temporary DNI+Celular login:', err);
+    console.error('Error verifying DNI+Celular login:', err);
     return {
       isAuthorized: false,
       rejectionReason:
-        'No se pudo verificar sus credenciales temporales en este momento. Intente nuevamente o ingrese con Google.'
+        'No se pudo verificar sus credenciales en este momento. Intente nuevamente.'
     };
   }
 }
@@ -693,17 +940,26 @@ export async function recordAuditEvent(params: {
   targetPath: string;
   details: string;
   anioGestion: number;
+  actorUid?: string;
+  actorEmail?: string;
 }): Promise<void> {
   const fbUser = auth.currentUser;
-  if (!fbUser || !fbUser.email || !fbUser.emailVerified) return;
+  const resolvedUid = sanitizeBoundedText(
+    params.actorUid || activeSessionActor?.uid || fbUser?.uid || 'admin_pip',
+    128
+  );
+  const resolvedEmail = sanitizeBoundedText(
+    params.actorEmail || activeSessionActor?.email || fbUser?.email || DEFAULT_ADMIN_EMAIL,
+    120
+  );
 
   const id = `aud_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const entry: AuditLogEntry = {
     id,
     eventType: params.eventType,
-    actorUid: fbUser.uid,
-    actorEmail: normalizeEmailKey(fbUser.email),
-    actorRole: sanitizeBoundedText(params.actorRole, 30),
+    actorUid: resolvedUid.length >= 2 ? resolvedUid : 'admin_pip',
+    actorEmail: resolvedEmail,
+    actorRole: sanitizeBoundedText(params.actorRole || 'admin', 30),
     targetPath: sanitizeBoundedText(params.targetPath, 180),
     details: sanitizeBoundedText(params.details, 350),
     anioGestion: params.anioGestion,
@@ -752,6 +1008,8 @@ export function subscribeSecurityConfig(
         onUpdate({
           id: 'seguridad',
           adminEmail: raw.adminEmail || DEFAULT_ADMIN_EMAIL,
+          adminPassHash: raw.adminPassHash,
+          adminPassSalt: raw.adminPassSalt,
           sessionTimeoutMinutes:
             typeof raw.sessionTimeoutMinutes === 'number' ? raw.sessionTimeoutMinutes : 30,
           requireSecondaryPinForArchiveUnlock: Boolean(raw.requireSecondaryPinForArchiveUnlock),
@@ -778,8 +1036,12 @@ export async function saveSecurityConfigToFirebase(config: SecurityConfig): Prom
     sessionTimeoutMinutes: Math.max(0, Math.min(480, Math.round(Number(config.sessionTimeoutMinutes) || 0))),
     requireSecondaryPinForArchiveUnlock: Boolean(config.requireSecondaryPinForArchiveUnlock),
     updatedAt: new Date().toISOString(),
-    updatedBy: normalizeEmailKey(auth.currentUser?.email || DEFAULT_ADMIN_EMAIL)
+    updatedBy: sanitizeBoundedText(activeSessionActor?.uid || auth.currentUser?.email || 'admin_pip', 120)
   };
+  if (config.adminPassHash && config.adminPassSalt) {
+    clean.adminPassHash = config.adminPassHash;
+    clean.adminPassSalt = config.adminPassSalt;
+  }
   if (config.secondaryPinHash && config.secondaryPinSalt) {
     clean.secondaryPinHash = config.secondaryPinHash;
     clean.secondaryPinSalt = config.secondaryPinSalt;

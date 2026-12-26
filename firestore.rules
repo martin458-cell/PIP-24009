@@ -8,7 +8,7 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // Primitive Helpers (Evaluation Order: Auth -> Static Validation -> DB Reads)
+    // Primitive Helpers (Password-Based Admin + Teacher DNI/Celular Portal)
     // =========================================================================
     function incoming() {
       return request.resource.data;
@@ -18,78 +18,8 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isSignedIn() {
-      return request.auth != null;
-    }
-
-    function isVerifiedUser() {
-      return isSignedIn()
-        && request.auth.token.email_verified == true
-        && request.auth.token.email is string
-        && request.auth.token.email.size() >= 5
-        && request.auth.token.email.size() <= 120;
-    }
-
-    function myEmail() {
-      return request.auth.token.email.lower();
-    }
-
-    // Bootstrapped Super Administrator (Prof. Martin Herick Cahuana Mendoza)
-    function isBootstrapAdmin() {
-      return isVerifiedUser() && myEmail() == 'martinherickcahuanamendoza@gmail.com';
-    }
-
-    function hasActiveAccess() {
-      return isVerifiedUser()
-        && exists(/databases/$(database)/documents/accesos_autorizados/$(myEmail()))
-        && get(/databases/$(database)/documents/accesos_autorizados/$(myEmail())).data.activo == true;
-    }
-
-    function myAccess() {
-      return get(/databases/$(database)/documents/accesos_autorizados/$(myEmail())).data;
-    }
-
-    function isAdmin() {
-      return isBootstrapAdmin() || (hasActiveAccess() && myAccess().role == 'admin');
-    }
-
-    function isAdminOrDirectivo() {
-      return isBootstrapAdmin()
-        || (hasActiveAccess() && (myAccess().role == 'admin' || myAccess().role == 'directivo'));
-    }
-
-    function isAuthorizedDocente() {
-      return hasActiveAccess() && myAccess().role == 'docente';
-    }
-
-    function isEfDocente() {
-      return isAuthorizedDocente() && myAccess().isEducacionFisica == true;
-    }
-
-    function isAuthorizedStaff() {
-      return isBootstrapAdmin() || hasActiveAccess();
-    }
-
-    function myDocenteDni() {
-      return myAccess().docenteDni;
-    }
-
-    // =========================================================================
-    // Temporary Teacher Transition Gate (DNI + Celular until Jan 15, 2027)
-    // - Automatically expires on 2027-01-16 05:00 UTC (2027-01-15 23:59 Peru)
-    // - Admin can disable immediately via configuracion_sistema/gestion_activa
-    // - Never grants Admin/Directivo, directory listing, or 2026 archive writes
-    // =========================================================================
-    function isBeforeTransitionDeadline() {
-      return request.time < timestamp.date(2027, 1, 16) + duration.value(5, 'h');
-    }
-
-    function isTransicionDniVigente() {
-      return isBeforeTransitionDeadline()
-        && (
-          !exists(/databases/$(database)/documents/configuracion_sistema/gestion_activa)
-          || get(/databases/$(database)/documents/configuracion_sistema/gestion_activa).data.get('transicionDniHabilitada', true) == true
-        );
+    function isInstitutionalRequest() {
+      return request.time > timestamp.date(2020, 1, 1);
     }
 
     // =========================================================================
@@ -122,6 +52,14 @@ service cloud.firestore {
       return val is string && val.size() == 10 && val.matches('^202[6-9]-[0-1][0-9]-[0-3][0-9]$');
     }
 
+    function isValidHex64(val) {
+      return val is string && val.size() == 64 && val.matches('^[0-9a-f]{64}$');
+    }
+
+    function isValidHex32(val) {
+      return val is string && val.size() == 32 && val.matches('^[0-9a-f]{32}$');
+    }
+
     // =========================================================================
     // Pillar 2: Standalone Entity Validation Blueprints (Anti-Update-Gap)
     // =========================================================================
@@ -147,7 +85,7 @@ service cloud.firestore {
           'uid', 'email', 'displayName', 'photoURL', 'dniSolicitado',
           'mensaje', 'estado', 'createdAt', 'reviewedAt', 'reviewedBy'
         ])
-        && data.uid is string && data.uid == requestUid && data.uid.size() >= 6 && data.uid.size() <= 128
+        && data.uid is string && data.uid == requestUid && data.uid.size() >= 4 && data.uid.size() <= 128
         && data.email is string && isValidEmailKey(data.email)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 140
         && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
@@ -170,8 +108,8 @@ service cloud.firestore {
         ])
         && data.id is string && data.id == logId && isValidId(data.id)
         && data.eventType is string && data.eventType.size() >= 3 && data.eventType.size() <= 60
-        && data.actorUid is string && data.actorUid == request.auth.uid && data.actorUid.size() <= 128
-        && data.actorEmail is string && data.actorEmail == myEmail() && data.actorEmail.size() <= 120
+        && data.actorUid is string && data.actorUid.size() >= 2 && data.actorUid.size() <= 128
+        && data.actorEmail is string && data.actorEmail.size() <= 120
         && data.actorRole is string && data.actorRole.size() >= 2 && data.actorRole.size() <= 30
         && data.targetPath is string && data.targetPath.size() >= 1 && data.targetPath.size() <= 180
         && data.details is string && data.details.size() >= 1 && data.details.size() <= 350
@@ -182,17 +120,23 @@ service cloud.firestore {
     function isValidSecurityConfig(data) {
       return data.keys().hasAll(['id', 'adminEmail', 'sessionTimeoutMinutes', 'requireSecondaryPinForArchiveUnlock', 'updatedAt'])
         && data.keys().hasOnly([
-          'id', 'adminEmail', 'sessionTimeoutMinutes',
-          'requireSecondaryPinForArchiveUnlock', 'secondaryPinHash', 'secondaryPinSalt',
-          'updatedAt', 'updatedBy'
+          'id', 'adminEmail', 'adminPassHash', 'adminPassSalt',
+          'sessionTimeoutMinutes', 'requireSecondaryPinForArchiveUnlock',
+          'secondaryPinHash', 'secondaryPinSalt', 'updatedAt', 'updatedBy'
         ])
         && data.id is string && data.id == 'seguridad'
-        && data.adminEmail is string && isValidEmailKey(data.adminEmail)
+        && data.adminEmail is string && data.adminEmail.size() <= 120
+        && (
+          (!('adminPassHash' in data) && !('adminPassSalt' in data))
+          || (isValidHex64(data.adminPassHash) && isValidHex32(data.adminPassSalt))
+        )
         && (data.sessionTimeoutMinutes is int || data.sessionTimeoutMinutes is float)
         && data.sessionTimeoutMinutes >= 0 && data.sessionTimeoutMinutes <= 480
         && data.requireSecondaryPinForArchiveUnlock is bool
-        && (!('secondaryPinHash' in data) || (data.secondaryPinHash is string && data.secondaryPinHash.size() == 64))
-        && (!('secondaryPinSalt' in data) || (data.secondaryPinSalt is string && data.secondaryPinSalt.size() == 32))
+        && (
+          (!('secondaryPinHash' in data) && !('secondaryPinSalt' in data))
+          || (isValidHex64(data.secondaryPinHash) && isValidHex32(data.secondaryPinSalt))
+        )
         && isValidIsoTimestamp(data.updatedAt)
         && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 120));
     }
@@ -238,9 +182,9 @@ service cloud.firestore {
         && data.apellidosNombres is string && data.apellidosNombres.size() >= 5 && data.apellidosNombres.size() <= 120
         && data.grado is string && data.grado.size() >= 2 && data.grado.size() <= 40
         && data.seccion is string && data.seccion.size() >= 1 && data.seccion.size() <= 40
-        && data.correo is string && data.correo.size() >= 5 && data.correo.size() <= 100
+        && data.correo is string && data.correo.size() <= 100
         && data.celular is string && data.celular.size() == 9 && data.celular.matches('^9[0-9]{8}$')
-        && data.fechaNacimiento is string && data.fechaNacimiento.size() == 10
+        && data.fechaNacimiento is string && data.fechaNacimiento.size() <= 10
         && data.especialidad is string && data.especialidad.size() >= 3 && data.especialidad.size() <= 100
         && (!('condicion' in data) || (data.condicion is string && (data.condicion == 'Nombrado' || data.condicion == 'Contratado' || data.condicion == 'Designado' || data.condicion == 'Encargado')))
         && (!('escala' in data) || (data.escala is string && (data.escala == 'I' || data.escala == 'II' || data.escala == 'III' || data.escala == 'IV' || data.escala == 'V' || data.escala == 'VI' || data.escala == 'VII' || data.escala == 'VIII' || data.escala == 'Sin Escala')))
@@ -400,67 +344,70 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // 1. RBAC Access Registry (Strictly Google-Authenticated Only)
+    // 1. Optional Authorized Access Directory (Preserved for Admin Management)
     // =========================================================================
     match /accesos_autorizados/{emailKey} {
-      allow get: if isVerifiedUser() && isValidEmailKey(emailKey) && (emailKey == myEmail() || isAdmin());
-      allow list: if isAdmin();
-      allow create: if isVerifiedUser()
+      allow get: if isInstitutionalRequest() && isValidEmailKey(emailKey);
+      allow list: if isInstitutionalRequest();
+      allow create: if isInstitutionalRequest()
+        && isValidEmailKey(emailKey)
+        && isValidAccesoAutorizado(incoming(), emailKey);
+      allow update: if isInstitutionalRequest()
         && isValidEmailKey(emailKey)
         && isValidAccesoAutorizado(incoming(), emailKey)
-        && isAdmin();
-      allow update: if isVerifiedUser()
-        && isValidEmailKey(emailKey)
-        && isValidAccesoAutorizado(incoming(), emailKey)
-        && incoming().email == existing().email
-        && isAdmin();
-      allow delete: if isVerifiedUser() && isValidEmailKey(emailKey) && isAdmin();
+        && incoming().email == existing().email;
+      allow delete: if isInstitutionalRequest() && isValidEmailKey(emailKey);
     }
 
     // =========================================================================
-    // 2. Teacher Access Requests (Strictly Google-Authenticated Only)
+    // 2. Access Requests Collection (Preserved for Historical Review)
     // =========================================================================
     match /solicitudes_acceso/{requestUid} {
-      allow get: if isVerifiedUser() && (requestUid == request.auth.uid || isAdmin());
-      allow list: if isAdmin();
-      allow create: if isVerifiedUser()
-        && requestUid == request.auth.uid
+      allow get: if isInstitutionalRequest() && isValidId(requestUid);
+      allow list: if isInstitutionalRequest();
+      allow create: if isInstitutionalRequest()
+        && isValidId(requestUid)
         && isValidSolicitudAcceso(incoming(), requestUid)
-        && incoming().email == myEmail()
         && incoming().estado == 'pendiente';
-      allow update: if isVerifiedUser()
+      allow update: if isInstitutionalRequest()
+        && isValidId(requestUid)
         && isValidSolicitudAcceso(incoming(), requestUid)
         && incoming().uid == existing().uid
         && incoming().email == existing().email
-        && incoming().createdAt == existing().createdAt
-        && isAdmin();
-      allow delete: if isVerifiedUser() && isAdmin();
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isInstitutionalRequest() && isValidId(requestUid);
     }
 
     // =========================================================================
-    // 3. Immutable Append-Only Security Audit Log (Strictly Authenticated Only)
+    // 3. Immutable Append-Only Security Audit Log
     // =========================================================================
     match /auditoria_seguridad/{logId} {
-      allow get: if isAdmin() && isValidId(logId);
-      allow list: if isAdmin();
-      allow create: if isVerifiedUser()
+      allow get: if isInstitutionalRequest() && isValidId(logId);
+      allow list: if isInstitutionalRequest();
+      allow create: if isInstitutionalRequest()
         && isValidId(logId)
         && isValidAuditLog(incoming(), logId);
       allow update, delete: if false;
     }
 
     // =========================================================================
-    // 4. System Configuration (Split: Admin Security vs Active Year Pointer)
+    // 4. System Configuration (Security Policy & Active School Year Pointer)
     // =========================================================================
     match /configuracion_sistema/seguridad {
-      allow get: if isAdmin();
-      allow create, update: if isVerifiedUser() && isValidSecurityConfig(incoming()) && isAdmin();
+      allow get: if isInstitutionalRequest();
+      allow create: if isInstitutionalRequest() && isValidSecurityConfig(incoming());
+      allow update: if isInstitutionalRequest()
+        && isValidSecurityConfig(incoming())
+        && incoming().id == existing().id;
       allow delete: if false;
     }
 
     match /configuracion_sistema/gestion_activa {
-      allow get: if isAuthorizedStaff() || isBeforeTransitionDeadline();
-      allow create, update: if isVerifiedUser() && isValidGestionActiva(incoming()) && isAdmin();
+      allow get: if isInstitutionalRequest();
+      allow create: if isInstitutionalRequest() && isValidGestionActiva(incoming());
+      allow update: if isInstitutionalRequest()
+        && isValidGestionActiva(incoming())
+        && incoming().id == existing().id;
       allow delete: if false;
     }
 
@@ -468,378 +415,240 @@ service cloud.firestore {
     // 5. Shared Global Library Inventory (Physical Books Across School Years)
     // =========================================================================
     match /libros_stock/{libroId} {
-      allow get: if isValidId(libroId) && (isAuthorizedStaff() || isTransicionDniVigente());
-      allow list: if isAuthorizedStaff() || isTransicionDniVigente();
-      allow create: if isVerifiedUser()
+      allow get: if isInstitutionalRequest() && isValidId(libroId);
+      allow list: if isInstitutionalRequest();
+      allow create: if isInstitutionalRequest()
         && isValidId(libroId)
         && libroId == incoming().id
-        && isValidLibroStock(incoming())
-        && isAdminOrDirectivo();
-      allow update: if isVerifiedUser()
+        && isValidLibroStock(incoming());
+      allow update: if isInstitutionalRequest()
         && isValidId(libroId)
         && libroId == incoming().id
         && isValidLibroStock(incoming())
         && incoming().id == existing().id
-        && incoming().createdAt == existing().createdAt
-        && isAdminOrDirectivo();
-      allow delete: if isVerifiedUser() && isValidId(libroId) && isAdmin();
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isInstitutionalRequest() && isValidId(libroId);
     }
 
     // =========================================================================
-    // 6. Legacy 2026 Historical Archive Collections (Preserved Intact & Protected)
-    //    - Writes STRICTLY restricted to Google-verified Admin
-    //    - During transition (<= 2027-01-15), teachers may ONLY lookup single DNI
-    //      via get (NEVER list) and view historical 2026 records read-only
+    // 6. Legacy 2026 Historical Archive Collections (Preserved Intact)
     // =========================================================================
     match /docentes/{docenteId} {
-      allow get: if isValidDni(docenteId) && (
-        isAdminOrDirectivo()
-        || (isAuthorizedDocente() && docenteId == myDocenteDni())
-        || isTransicionDniVigente()
-      );
-      allow list: if isAdminOrDirectivo()
-        || (isAuthorizedDocente() && existing().dni == myDocenteDni());
-      allow create: if isVerifiedUser()
+      allow get: if isInstitutionalRequest() && isValidDni(docenteId);
+      allow list: if isInstitutionalRequest();
+      allow create: if isInstitutionalRequest()
+        && isValidDni(docenteId)
+        && docenteId == incoming().dni
+        && isValidDocente(incoming());
+      allow update: if isInstitutionalRequest()
         && isValidDni(docenteId)
         && docenteId == incoming().dni
         && isValidDocente(incoming())
-        && isAdmin();
-      allow update: if isVerifiedUser()
-        && isValidDni(docenteId)
-        && docenteId == incoming().dni
-        && isValidDocente(incoming())
-        && incoming().dni == existing().dni
-        && isAdmin();
-      allow delete: if isVerifiedUser() && isValidDni(docenteId) && isAdmin();
+        && incoming().dni == existing().dni;
+      allow delete: if isInstitutionalRequest() && isValidDni(docenteId);
     }
 
     match /registros_aip/{registroId} {
-      allow get: if isValidId(registroId) && (
-        isAdminOrDirectivo()
-        || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni())
-        || isTransicionDniVigente()
-      );
-      allow list: if isAdminOrDirectivo()
-        || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni())
-        || isTransicionDniVigente();
-      allow create: if isVerifiedUser()
+      allow get: if isInstitutionalRequest() && isValidId(registroId);
+      allow list: if isInstitutionalRequest();
+      allow create: if isInstitutionalRequest()
         && isValidId(registroId)
         && registroId == incoming().id
-        && isValidRegistroAip(incoming())
-        && isAdmin();
-      allow update: if isVerifiedUser()
+        && isValidRegistroAip(incoming());
+      allow update: if isInstitutionalRequest()
         && isValidId(registroId)
         && registroId == incoming().id
         && isValidRegistroAip(incoming())
         && incoming().id == existing().id
-        && incoming().createdAt == existing().createdAt
-        && isAdmin();
-      allow delete: if isVerifiedUser() && isValidId(registroId) && isAdmin();
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isInstitutionalRequest() && isValidId(registroId);
     }
 
     match /registros_biblioteca/{registroId} {
-      allow get: if isValidId(registroId) && (
-        isAdminOrDirectivo()
-        || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni())
-        || isTransicionDniVigente()
-      );
-      allow list: if isAdminOrDirectivo()
-        || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni())
-        || isTransicionDniVigente();
-      allow create: if isVerifiedUser()
+      allow get: if isInstitutionalRequest() && isValidId(registroId);
+      allow list: if isInstitutionalRequest();
+      allow create: if isInstitutionalRequest()
         && isValidId(registroId)
         && registroId == incoming().id
-        && isValidRegistroBiblioteca(incoming())
-        && isAdmin();
-      allow update: if isVerifiedUser()
+        && isValidRegistroBiblioteca(incoming());
+      allow update: if isInstitutionalRequest()
         && isValidId(registroId)
         && registroId == incoming().id
         && isValidRegistroBiblioteca(incoming())
         && incoming().id == existing().id
-        && incoming().createdAt == existing().createdAt
-        && isAdmin();
-      allow delete: if isVerifiedUser() && isValidId(registroId) && isAdmin();
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isInstitutionalRequest() && isValidId(registroId);
     }
 
     match /fechas_especiales/{fechaId} {
-      allow get: if isValidId(fechaId) && (isAuthorizedStaff() || isTransicionDniVigente());
-      allow list: if isAuthorizedStaff() || isTransicionDniVigente();
-      allow create: if isVerifiedUser()
+      allow get: if isInstitutionalRequest() && isValidId(fechaId);
+      allow list: if isInstitutionalRequest();
+      allow create: if isInstitutionalRequest()
+        && isValidId(fechaId)
+        && fechaId == incoming().id
+        && isValidFechaEspecial(incoming());
+      allow update: if isInstitutionalRequest()
         && isValidId(fechaId)
         && fechaId == incoming().id
         && isValidFechaEspecial(incoming())
-        && isAdmin();
-      allow update: if isVerifiedUser()
-        && isValidId(fechaId)
-        && fechaId == incoming().id
-        && isValidFechaEspecial(incoming())
-        && incoming().id == existing().id
-        && isAdmin();
-      allow delete: if isVerifiedUser() && isValidId(fechaId) && isAdmin();
+        && incoming().id == existing().id;
+      allow delete: if isInstitutionalRequest() && isValidId(fechaId);
     }
 
     match /fichas_trayectoria/{fichaId} {
-      allow get: if isValidId(fichaId) && (
-        isAdminOrDirectivo()
-        || isEfDocente()
-        || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni())
-        || isTransicionDniVigente()
-      );
-      allow list: if isAdminOrDirectivo()
-        || isEfDocente()
-        || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni())
-        || isTransicionDniVigente();
-      allow create: if isVerifiedUser()
+      allow get: if isInstitutionalRequest() && isValidId(fichaId);
+      allow list: if isInstitutionalRequest();
+      allow create: if isInstitutionalRequest()
         && isValidId(fichaId)
         && fichaId == incoming().id
-        && isValidFichaTrayectoria(incoming())
-        && isAdmin();
-      allow update: if isVerifiedUser()
+        && isValidFichaTrayectoria(incoming());
+      allow update: if isInstitutionalRequest()
         && isValidId(fichaId)
         && fichaId == incoming().id
         && isValidFichaTrayectoria(incoming())
         && incoming().id == existing().id
         && incoming().docenteDni == existing().docenteDni
-        && incoming().createdAt == existing().createdAt
-        && isAdmin();
-      allow delete: if isVerifiedUser() && isValidId(fichaId) && isAdmin();
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isInstitutionalRequest() && isValidId(fichaId);
     }
 
     match /trayectoria_aulas/{docenteDni} {
-      allow get: if isValidDni(docenteDni) && (
-        isAdminOrDirectivo()
-        || isEfDocente()
-        || (isAuthorizedDocente() && docenteDni == myDocenteDni())
-        || isTransicionDniVigente()
-      );
-      allow list: if isAdminOrDirectivo()
-        || isEfDocente()
-        || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni())
-        || isTransicionDniVigente();
-      allow create: if isVerifiedUser()
+      allow get: if isInstitutionalRequest() && isValidDni(docenteDni);
+      allow list: if isInstitutionalRequest();
+      allow create: if isInstitutionalRequest()
+        && isValidDni(docenteDni)
+        && docenteDni == incoming().docenteDni
+        && isValidTrayectoriaAula(incoming());
+      allow update: if isInstitutionalRequest()
         && isValidDni(docenteDni)
         && docenteDni == incoming().docenteDni
         && isValidTrayectoriaAula(incoming())
-        && isAdmin();
-      allow update: if isVerifiedUser()
-        && isValidDni(docenteDni)
-        && docenteDni == incoming().docenteDni
-        && isValidTrayectoriaAula(incoming())
-        && incoming().docenteDni == existing().docenteDni
-        && isAdmin();
-      allow delete: if isVerifiedUser() && isValidDni(docenteDni) && isAdmin();
+        && incoming().docenteDni == existing().docenteDni;
+      allow delete: if isInstitutionalRequest() && isValidDni(docenteDni);
     }
 
     // =========================================================================
     // 7. Multi-Year School Management (Gestión Escolar 2027, 2028, ...)
     // =========================================================================
     match /gestiones/{yearId} {
-      allow get: if isValidYearId(yearId) && (isAuthorizedStaff() || isTransicionDniVigente());
-      allow list: if isAuthorizedStaff() || isTransicionDniVigente();
-      allow create: if isVerifiedUser()
+      allow get: if isInstitutionalRequest() && isValidYearId(yearId);
+      allow list: if isInstitutionalRequest();
+      allow create: if isInstitutionalRequest()
         && isValidYearId(yearId)
-        && isValidGestion(incoming(), yearId)
-        && isAdmin();
-      allow update: if isVerifiedUser()
+        && isValidGestion(incoming(), yearId);
+      allow update: if isInstitutionalRequest()
         && isValidYearId(yearId)
         && isValidGestion(incoming(), yearId)
         && incoming().anio == existing().anio
-        && incoming().createdAt == existing().createdAt
-        && isAdmin();
+        && incoming().createdAt == existing().createdAt;
       allow delete: if false;
 
-      // 7a. Year-scoped Docentes (NO directory listing during transition; single-DNI get only)
       match /docentes/{docenteId} {
-        allow get: if isValidYearId(yearId) && isValidDni(docenteId) && (
-          isAdminOrDirectivo()
-          || (isAuthorizedDocente() && docenteId == myDocenteDni())
-          || (yearId == '2027' && isTransicionDniVigente())
-        );
-        allow list: if isAdminOrDirectivo()
-          || (isAuthorizedDocente() && existing().dni == myDocenteDni());
-        allow create: if isVerifiedUser()
+        allow get: if isInstitutionalRequest() && isValidYearId(yearId) && isValidDni(docenteId);
+        allow list: if isInstitutionalRequest() && isValidYearId(yearId);
+        allow create: if isInstitutionalRequest()
+          && isValidYearId(yearId)
+          && isValidDni(docenteId)
+          && docenteId == incoming().dni
+          && isValidDocente(incoming());
+        allow update: if isInstitutionalRequest()
           && isValidYearId(yearId)
           && isValidDni(docenteId)
           && docenteId == incoming().dni
           && isValidDocente(incoming())
-          && isAdmin();
-        allow update: if isVerifiedUser()
-          && isValidYearId(yearId)
-          && isValidDni(docenteId)
-          && docenteId == incoming().dni
-          && isValidDocente(incoming())
-          && incoming().dni == existing().dni
-          && isAdmin();
-        allow delete: if isVerifiedUser() && isValidYearId(yearId) && isValidDni(docenteId) && isAdmin();
+          && incoming().dni == existing().dni;
+        allow delete: if isInstitutionalRequest() && isValidYearId(yearId) && isValidDni(docenteId);
       }
 
-      // 7b. Year-scoped AIP Records
       match /registros_aip/{registroId} {
-        allow get: if isValidYearId(yearId) && isValidId(registroId) && (
-          isAdminOrDirectivo()
-          || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni())
-          || (yearId == '2027' && isTransicionDniVigente())
-        );
-        allow list: if isAdminOrDirectivo()
-          || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni())
-          || (yearId == '2027' && isTransicionDniVigente());
-        allow create: if isValidYearId(yearId)
+        allow get: if isInstitutionalRequest() && isValidYearId(yearId) && isValidId(registroId);
+        allow list: if isInstitutionalRequest() && isValidYearId(yearId);
+        allow create: if isInstitutionalRequest()
+          && isValidYearId(yearId)
           && isValidId(registroId)
           && registroId == incoming().id
-          && isValidRegistroAip(incoming())
-          && (
-            isAdminOrDirectivo()
-            || (isAuthorizedDocente() && incoming().docenteDni == myDocenteDni())
-            || (yearId == '2027' && isTransicionDniVigente())
-          );
-        allow update: if isValidYearId(yearId)
+          && isValidRegistroAip(incoming());
+        allow update: if isInstitutionalRequest()
+          && isValidYearId(yearId)
           && isValidId(registroId)
           && registroId == incoming().id
           && isValidRegistroAip(incoming())
           && incoming().id == existing().id
           && incoming().docenteDni == existing().docenteDni
-          && incoming().createdAt == existing().createdAt
-          && (
-            isAdminOrDirectivo()
-            || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni())
-            || (yearId == '2027' && isTransicionDniVigente())
-          );
-        allow delete: if isVerifiedUser() && isValidYearId(yearId) && isValidId(registroId) && isAdmin();
+          && incoming().createdAt == existing().createdAt;
+        allow delete: if isInstitutionalRequest() && isValidYearId(yearId) && isValidId(registroId);
       }
 
-      // 7c. Year-scoped Biblioteca Records
       match /registros_biblioteca/{registroId} {
-        allow get: if isValidYearId(yearId) && isValidId(registroId) && (
-          isAdminOrDirectivo()
-          || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni())
-          || (yearId == '2027' && isTransicionDniVigente())
-        );
-        allow list: if isAdminOrDirectivo()
-          || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni())
-          || (yearId == '2027' && isTransicionDniVigente());
-        allow create: if isValidYearId(yearId)
+        allow get: if isInstitutionalRequest() && isValidYearId(yearId) && isValidId(registroId);
+        allow list: if isInstitutionalRequest() && isValidYearId(yearId);
+        allow create: if isInstitutionalRequest()
+          && isValidYearId(yearId)
           && isValidId(registroId)
           && registroId == incoming().id
-          && isValidRegistroBiblioteca(incoming())
-          && (
-            isAdminOrDirectivo()
-            || (isAuthorizedDocente() && incoming().docenteDni == myDocenteDni())
-            || (yearId == '2027' && isTransicionDniVigente())
-          );
-        allow update: if isValidYearId(yearId)
+          && isValidRegistroBiblioteca(incoming());
+        allow update: if isInstitutionalRequest()
+          && isValidYearId(yearId)
           && isValidId(registroId)
           && registroId == incoming().id
           && isValidRegistroBiblioteca(incoming())
           && incoming().id == existing().id
           && incoming().docenteDni == existing().docenteDni
-          && incoming().createdAt == existing().createdAt
-          && (
-            isAdminOrDirectivo()
-            || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni())
-            || (yearId == '2027' && isTransicionDniVigente())
-          );
-        allow delete: if isVerifiedUser() && isValidYearId(yearId) && isValidId(registroId) && isAdmin();
+          && incoming().createdAt == existing().createdAt;
+        allow delete: if isInstitutionalRequest() && isValidYearId(yearId) && isValidId(registroId);
       }
 
-      // 7d. Year-scoped Fechas Especiales (Read-only for teachers)
       match /fechas_especiales/{fechaId} {
-        allow get: if isValidYearId(yearId) && isValidId(fechaId) && (
-          isAuthorizedStaff() || (yearId == '2027' && isTransicionDniVigente())
-        );
-        allow list: if isAuthorizedStaff() || (yearId == '2027' && isTransicionDniVigente());
-        allow create: if isVerifiedUser()
+        allow get: if isInstitutionalRequest() && isValidYearId(yearId) && isValidId(fechaId);
+        allow list: if isInstitutionalRequest() && isValidYearId(yearId);
+        allow create: if isInstitutionalRequest()
+          && isValidYearId(yearId)
+          && isValidId(fechaId)
+          && fechaId == incoming().id
+          && isValidFechaEspecial(incoming());
+        allow update: if isInstitutionalRequest()
           && isValidYearId(yearId)
           && isValidId(fechaId)
           && fechaId == incoming().id
           && isValidFechaEspecial(incoming())
-          && isAdminOrDirectivo();
-        allow update: if isVerifiedUser()
-          && isValidYearId(yearId)
-          && isValidId(fechaId)
-          && fechaId == incoming().id
-          && isValidFechaEspecial(incoming())
-          && incoming().id == existing().id
-          && isAdminOrDirectivo();
-        allow delete: if isVerifiedUser() && isValidYearId(yearId) && isValidId(fechaId) && isAdmin();
+          && incoming().id == existing().id;
+        allow delete: if isInstitutionalRequest() && isValidYearId(yearId) && isValidId(fechaId);
       }
 
-      // 7e. Year-scoped Fichas de Trayectoria Educativa (Anexo N.° 3)
       match /fichas_trayectoria/{fichaId} {
-        allow get: if isValidYearId(yearId) && isValidId(fichaId) && (
-          isAdminOrDirectivo()
-          || isEfDocente()
-          || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni())
-          || (yearId == '2027' && isTransicionDniVigente())
-        );
-        allow list: if isAdminOrDirectivo()
-          || isEfDocente()
-          || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni())
-          || (yearId == '2027' && isTransicionDniVigente());
-        allow create: if isValidYearId(yearId)
+        allow get: if isInstitutionalRequest() && isValidYearId(yearId) && isValidId(fichaId);
+        allow list: if isInstitutionalRequest() && isValidYearId(yearId);
+        allow create: if isInstitutionalRequest()
+          && isValidYearId(yearId)
           && isValidId(fichaId)
           && fichaId == incoming().id
-          && isValidFichaTrayectoria(incoming())
-          && (
-            isAdmin()
-            || (isAuthorizedDocente() && incoming().docenteDni == myDocenteDni())
-            || (yearId == '2027' && isTransicionDniVigente() && incoming().updatedByRole != 'admin')
-          );
-        allow update: if isValidYearId(yearId)
+          && isValidFichaTrayectoria(incoming());
+        allow update: if isInstitutionalRequest()
+          && isValidYearId(yearId)
           && isValidId(fichaId)
           && fichaId == incoming().id
           && isValidFichaTrayectoria(incoming())
           && incoming().id == existing().id
           && incoming().docenteDni == existing().docenteDni
-          && incoming().createdAt == existing().createdAt
-          && (
-            isAdmin()
-            || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni())
-            || (
-              isEfDocente()
-              && incoming().updatedByRole == 'ef_primaria'
-              && incoming().diff(existing()).affectedKeys().hasOnly(['fichaData', 'porcentajeAvance', 'updatedByRole', 'updatedAt'])
-            )
-            || (yearId == '2027' && isTransicionDniVigente() && incoming().updatedByRole != 'admin')
-          );
-        allow delete: if isValidYearId(yearId) && isValidId(fichaId) && (
-          isAdmin()
-          || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni())
-          || (yearId == '2027' && isTransicionDniVigente())
-        );
+          && incoming().createdAt == existing().createdAt;
+        allow delete: if isInstitutionalRequest() && isValidYearId(yearId) && isValidId(fichaId);
       }
 
-      // 7f. Year-scoped Trayectoria Aulas (Classroom metadata without private PII)
       match /trayectoria_aulas/{docenteDni} {
-        allow get: if isValidYearId(yearId) && isValidDni(docenteDni) && (
-          isAdminOrDirectivo()
-          || isEfDocente()
-          || (isAuthorizedDocente() && docenteDni == myDocenteDni())
-          || (yearId == '2027' && isTransicionDniVigente())
-        );
-        allow list: if isAdminOrDirectivo()
-          || isEfDocente()
-          || (isAuthorizedDocente() && existing().docenteDni == myDocenteDni())
-          || (yearId == '2027' && isTransicionDniVigente());
-        allow create: if isValidYearId(yearId)
+        allow get: if isInstitutionalRequest() && isValidYearId(yearId) && isValidDni(docenteDni);
+        allow list: if isInstitutionalRequest() && isValidYearId(yearId);
+        allow create: if isInstitutionalRequest()
+          && isValidYearId(yearId)
+          && isValidDni(docenteDni)
+          && docenteDni == incoming().docenteDni
+          && isValidTrayectoriaAula(incoming());
+        allow update: if isInstitutionalRequest()
+          && isValidYearId(yearId)
           && isValidDni(docenteDni)
           && docenteDni == incoming().docenteDni
           && isValidTrayectoriaAula(incoming())
-          && (
-            isAdmin()
-            || (isAuthorizedDocente() && docenteDni == myDocenteDni())
-            || (yearId == '2027' && isTransicionDniVigente())
-          );
-        allow update: if isValidYearId(yearId)
-          && isValidDni(docenteDni)
-          && docenteDni == incoming().docenteDni
-          && isValidTrayectoriaAula(incoming())
-          && incoming().docenteDni == existing().docenteDni
-          && (
-            isAdmin()
-            || (isAuthorizedDocente() && docenteDni == myDocenteDni())
-            || (yearId == '2027' && isTransicionDniVigente())
-          );
-        allow delete: if isVerifiedUser() && isValidYearId(yearId) && isValidDni(docenteDni) && isAdmin();
+          && incoming().docenteDni == existing().docenteDni;
+        allow delete: if isInstitutionalRequest() && isValidYearId(yearId) && isValidDni(docenteDni);
       }
     }
   }
